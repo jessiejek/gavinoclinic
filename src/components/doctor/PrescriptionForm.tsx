@@ -1,0 +1,609 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Card } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
+import { Tabs } from "@/components/ui/Tabs";
+import { Toast, type ToastVariant } from "@/components/ui/Toast";
+import { Icon } from "@/components/ui/Icon";
+import { cn } from "@/lib/cn";
+import { mockMedicines, mockDoctorFavorites, mockPrescriptionTemplates, mockPrescriptionGroups } from "@/data/mock";
+import type { PrescriptionLineItem, PrescriptionGroup, PrescriptionTemplate, Medicine } from "@/data/types";
+
+// Matches ME_DOCTOR_ID in doctor/dashboard and doctor/appointments — the mock
+// "logged in as" doctor whose Favorites/Templates this builder reads/writes.
+const ME_DOCTOR_ID = "d1";
+
+function newId(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sig(item: PrescriptionLineItem) {
+  return `Sig. ${item.dosage} ${item.instruction}`.trim();
+}
+
+interface LineItemListProps {
+  items: PrescriptionLineItem[];
+  selectedIds: string[];
+  onToggleSelect: (id: string) => void;
+  onToggleSelectAll: () => void;
+  onBulkDelete: () => void;
+  onEdit: (item: PrescriptionLineItem) => void;
+}
+
+function LineItemList({ items, selectedIds, onToggleSelect, onToggleSelectAll, onBulkDelete, onEdit }: LineItemListProps) {
+  const sorted = [...items].sort((a, b) => a.genericName.localeCompare(b.genericName));
+  return (
+    <div className="space-y-sm">
+      {items.length > 0 && (
+        <div className="flex items-center justify-between">
+          <label className="flex items-center gap-sm text-label-md text-on-surface-variant">
+            <input
+              type="checkbox"
+              checked={selectedIds.length === items.length}
+              onChange={onToggleSelectAll}
+              className="h-4 w-4"
+            />
+            Select All
+          </label>
+          {selectedIds.length > 0 && (
+            <button type="button" onClick={onBulkDelete} aria-label="Delete selected" className="text-error">
+              <Icon name="delete" className="text-[18px]" />
+            </button>
+          )}
+        </div>
+      )}
+      {items.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-outline-variant p-lg text-center text-body-md text-on-surface-variant">
+          Add New Medicine
+        </p>
+      ) : (
+        sorted.map((item) => (
+          <div key={item.id} className="flex items-start justify-between gap-sm rounded-lg border border-outline-variant p-md">
+            <div className="flex items-start gap-sm">
+              <input
+                type="checkbox"
+                checked={selectedIds.includes(item.id)}
+                onChange={() => onToggleSelect(item.id)}
+                className="mt-1 h-4 w-4"
+              />
+              <div>
+                <p className="text-body-md font-medium text-on-surface">
+                  {item.genericName} #{item.quantity}
+                </p>
+                <p className="text-label-md text-on-surface-variant">{sig(item)}</p>
+              </div>
+            </div>
+            <button type="button" onClick={() => onEdit(item)} aria-label="Edit item" className="text-on-surface-variant">
+              <Icon name="edit" className="text-[16px]" />
+            </button>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+interface EditLineItemModalProps {
+  item: PrescriptionLineItem | null;
+  onClose: () => void;
+  onSave: (item: PrescriptionLineItem) => void;
+}
+
+function EditLineItemModal({ item, onClose, onSave }: EditLineItemModalProps) {
+  const [genericName, setGenericName] = useState(item?.genericName ?? "");
+  const [dosage, setDosage] = useState(item?.dosage ?? "");
+  const [quantity, setQuantity] = useState(item?.quantity ?? "");
+  const [instruction, setInstruction] = useState(item?.instruction ?? "");
+
+  if (!item) return null;
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Edit Prescription"
+      footer={
+        <Button onClick={() => onSave({ ...item, genericName, dosage, quantity, instruction })} disabled={!genericName.trim() || !dosage.trim()}>
+          Save
+        </Button>
+      }
+    >
+      <div className="space-y-md">
+        <input value={genericName} onChange={(e) => setGenericName(e.target.value)} placeholder="Medication" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+        <input value={dosage} onChange={(e) => setDosage(e.target.value)} placeholder="Dosage" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+        <input value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="Quantity (e.g. 50pcs)" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+        <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Instructions" rows={3} className="w-full rounded-lg border border-outline-variant p-md" />
+      </div>
+    </Modal>
+  );
+}
+
+interface NewRxTabProps {
+  medicines: Medicine[];
+  onAdd: (item: Omit<PrescriptionLineItem, "id">, addToFavorites: boolean) => void;
+}
+
+function NewRxTab({ medicines, onAdd }: NewRxTabProps) {
+  const [query, setQuery] = useState("");
+  const [selectedMedicine, setSelectedMedicine] = useState<Medicine | null>(null);
+  const [dosage, setDosage] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [mealTiming, setMealTiming] = useState<"Before Meal" | "After Meal" | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const [addToFavorites, setAddToFavorites] = useState(false);
+
+  const matches = query.length >= 3 && !selectedMedicine ? medicines.filter((m) => m.genericName.toLowerCase().includes(query.toLowerCase())).slice(0, 8) : [];
+  const canAdd = selectedMedicine !== null && dosage.trim() !== "" && quantity.trim() !== "";
+
+  function reset() {
+    setQuery("");
+    setSelectedMedicine(null);
+    setDosage("");
+    setQuantity("");
+    setMealTiming(null);
+    setInstructions("");
+    setAddToFavorites(false);
+  }
+
+  function handleAdd() {
+    if (!selectedMedicine || !canAdd) return;
+    const instruction = `${mealTiming ?? ""} ${instructions}`.trim();
+    onAdd({ rxId: selectedMedicine.id, genericName: selectedMedicine.genericName, dosage, quantity, instruction }, addToFavorites);
+    reset();
+  }
+
+  return (
+    <div className="space-y-md">
+      <div className="relative">
+        <input
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelectedMedicine(null);
+          }}
+          placeholder="Search medication (type 3+ chars)"
+          className="w-full rounded-lg border border-outline-variant px-md py-sm"
+        />
+        {matches.length > 0 && (
+          <div className="absolute z-10 mt-1 w-full rounded-lg border border-outline-variant bg-surface-container-lowest shadow-md">
+            {matches.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setSelectedMedicine(m);
+                  setQuery(m.genericName);
+                }}
+                className="block w-full px-md py-sm text-left text-body-md hover:bg-surface-container-low"
+              >
+                {m.genericName}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <input value={dosage} onChange={(e) => setDosage(e.target.value)} placeholder="Dosage" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+      <input value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="Quantity (e.g. 50pcs)" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+      <div className="grid grid-cols-2 gap-sm">
+        {(["Before Meal", "After Meal"] as const).map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => setMealTiming((prev) => (prev === option ? null : option))}
+            aria-pressed={mealTiming === option}
+            className={cn(
+              "rounded-lg border px-md py-sm text-label-md",
+              mealTiming === option ? "border-primary bg-primary/10 text-primary" : "border-outline-variant text-on-surface-variant",
+            )}
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+      <div>
+        <textarea
+          value={instructions}
+          onChange={(e) => setInstructions(e.target.value.slice(0, 200))}
+          placeholder="Instructions (optional)"
+          rows={2}
+          className="w-full rounded-lg border border-outline-variant p-md"
+        />
+        <p className="mt-xs text-right text-label-sm text-on-surface-variant">{instructions.length}/200</p>
+      </div>
+      <label className="flex items-center gap-sm text-label-md text-on-surface-variant">
+        <input type="checkbox" checked={addToFavorites} onChange={(e) => setAddToFavorites(e.target.checked)} className="h-4 w-4" />
+        Add to Favorites
+      </label>
+      <Button variant="secondary" onClick={handleAdd} disabled={!canAdd} className="w-full">
+        Add Item
+      </Button>
+    </div>
+  );
+}
+
+interface FavoritesTabProps {
+  favorites: { id: string; item: PrescriptionLineItem }[];
+  onAdd: (item: PrescriptionLineItem) => void;
+}
+
+function FavoritesTab({ favorites, onAdd }: FavoritesTabProps) {
+  const [search, setSearch] = useState("");
+  const filtered = favorites.filter((f) => f.item.genericName.toLowerCase().includes(search.toLowerCase()));
+  return (
+    <div className="space-y-sm">
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search Favorite" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+      {filtered.length === 0 ? (
+        <p className="text-body-md text-on-surface-variant">No favorites yet.</p>
+      ) : (
+        filtered.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => onAdd(f.item)}
+            className="block w-full rounded-lg border border-outline-variant p-md text-left text-body-md hover:bg-surface-container-low"
+          >
+            {f.item.genericName}
+          </button>
+        ))
+      )}
+    </div>
+  );
+}
+
+interface TemplatesTabProps {
+  templates: PrescriptionTemplate[];
+  onAddAll: (template: PrescriptionTemplate) => void;
+  onAddNew: () => void;
+  onEdit: (template: PrescriptionTemplate) => void;
+  onDelete: (template: PrescriptionTemplate) => void;
+}
+
+function TemplatesTab({ templates, onAddAll, onAddNew, onEdit, onDelete }: TemplatesTabProps) {
+  const [search, setSearch] = useState("");
+  const filtered = templates.filter((t) => t.title.toLowerCase().includes(search.toLowerCase()));
+  return (
+    <div className="space-y-sm">
+      <Button onClick={onAddNew} className="w-full">
+        <Icon name="add_circle" className="text-[16px]" />
+        Add Template
+      </Button>
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search Templates" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+      {filtered.length === 0 ? (
+        <p className="text-body-md text-on-surface-variant">No templates yet.</p>
+      ) : (
+        filtered.map((t) => (
+          <div key={t.id} className="flex items-center justify-between rounded-lg border border-outline-variant p-md">
+            <button type="button" onClick={() => onAddAll(t)} className="text-left text-body-md text-on-surface hover:underline">
+              {t.title}
+            </button>
+            {!t.isSystemTemplate && (
+              <div className="flex items-center gap-sm">
+                <button type="button" onClick={() => onEdit(t)} aria-label="Edit template" className="text-on-surface-variant">
+                  <Icon name="edit" className="text-[16px]" />
+                </button>
+                <button type="button" onClick={() => onDelete(t)} aria-label="Delete template" className="text-error">
+                  <Icon name="delete" className="text-[16px]" />
+                </button>
+              </div>
+            )}
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+const RX_TABS = [
+  { id: "new", label: "New Prescription" },
+  { id: "favorites", label: "Favorites" },
+  { id: "templates", label: "Templates" },
+];
+
+interface TemplateModalProps {
+  isOpen: boolean;
+  template: PrescriptionTemplate | null; // null = creating a new one
+  onClose: () => void;
+  onSave: (title: string, items: PrescriptionLineItem[]) => void;
+}
+
+function TemplateModal({ isOpen, template, onClose, onSave }: TemplateModalProps) {
+  const [title, setTitle] = useState(template?.title ?? "");
+  const [items, setItems] = useState<PrescriptionLineItem[]>(template?.items ?? []);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [editingItem, setEditingItem] = useState<PrescriptionLineItem | null>(null);
+  const [tab, setTab] = useState("new");
+
+  const originalSnapshot = JSON.stringify({ title: template?.title ?? "", items: template?.items ?? [] });
+  const currentSnapshot = JSON.stringify({ title, items });
+  const canSave = title.trim() !== "" && items.length > 0 && currentSnapshot !== originalSnapshot;
+
+  function addItem(item: Omit<PrescriptionLineItem, "id">) {
+    setItems((prev) => [...prev, { ...item, id: newId("tpli") }]);
+  }
+
+  if (!isOpen) return null;
+
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} title={template ? "Edit Template" : "Add Template"}>
+      <div className="grid grid-cols-1 gap-lg lg:grid-cols-2">
+        <div className="space-y-md">
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Template Title" className="w-full rounded-lg border border-outline-variant px-md py-sm" />
+          <LineItemList
+            items={items}
+            selectedIds={selectedIds}
+            onToggleSelect={(id) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))}
+            onToggleSelectAll={() => setSelectedIds(selectedIds.length === items.length ? [] : items.map((i) => i.id))}
+            onBulkDelete={() => {
+              setItems((prev) => prev.filter((i) => !selectedIds.includes(i.id)));
+              setSelectedIds([]);
+            }}
+            onEdit={setEditingItem}
+          />
+        </div>
+        <div>
+          <Tabs tabs={RX_TABS.slice(0, 2)} activeId={tab} onChange={setTab} className="mb-md" />
+          {tab === "new" && <NewRxTab medicines={mockMedicines} onAdd={(item) => addItem(item)} />}
+          {tab === "favorites" && (
+            <FavoritesTab
+              favorites={mockDoctorFavorites.filter((f) => f.doctorId === ME_DOCTOR_ID)}
+              onAdd={(item) => addItem(item)}
+            />
+          )}
+        </div>
+      </div>
+      <div className="mt-lg flex justify-end">
+        <Button onClick={() => onSave(title, items)} disabled={!canSave}>
+          Save
+        </Button>
+      </div>
+      <EditLineItemModal
+        item={editingItem}
+        onClose={() => setEditingItem(null)}
+        onSave={(updated) => {
+          setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+          setEditingItem(null);
+        }}
+      />
+    </Modal>
+  );
+}
+
+export interface PrescriptionFormProps {
+  mode: "create" | "edit";
+  patientId: string;
+  doctorId: string;
+  bookingId?: string; // required on create; carried over from the existing group on edit
+  group?: PrescriptionGroup; // when editing
+  copyFromGroup?: PrescriptionGroup; // when creating via copy
+  /**
+   * Renders inline within the consultation page's Prescription section
+   * instead of as its own page — no outer heading/max-width, and saving
+   * stays in place instead of redirecting to the patient's Prescriptions tab.
+   */
+  embedded?: boolean;
+  /** Called after a successful save — used in embedded mode so the parent can re-key/remount this form with the freshly-saved group. */
+  onSaved?: () => void;
+}
+
+// Shared by .../prescriptions/create, .../prescriptions/[prescriptionId], and
+// the consultation page's Prescription section (embedded) —
+// clinic-prescriptions-fe.md §2's two-column create/edit layout, following
+// the same create/edit-sharing pattern as DoctorForm.tsx.
+export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, copyFromGroup, embedded, onSaved }: PrescriptionFormProps) {
+  const router = useRouter();
+  const seedItems = group?.items ?? copyFromGroup?.items.map((i) => ({ ...i, id: newId("rxi") })) ?? [];
+
+  const [items, setItems] = useState<PrescriptionLineItem[]>(seedItems);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [editingItem, setEditingItem] = useState<PrescriptionLineItem | null>(null);
+  const [isAddToTemplate, setIsAddToTemplate] = useState(false);
+  const [templateTitle, setTemplateTitle] = useState("");
+  const [rxTab, setRxTab] = useState("new");
+  const [toast, setToast] = useState<{ key: number; variant: ToastVariant; message: string } | null>(null);
+  const [extraFavorites, setExtraFavorites] = useState<{ id: string; item: PrescriptionLineItem }[]>([]);
+  const [extraTemplates, setExtraTemplates] = useState<PrescriptionTemplate[]>([]);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<PrescriptionTemplate | null>(null);
+  const [templateDeleteTarget, setTemplateDeleteTarget] = useState<PrescriptionTemplate | null>(null);
+  const [deletedTemplateIds, setDeletedTemplateIds] = useState<string[]>([]);
+
+  const effectiveBookingId = group?.bookingId ?? bookingId ?? "";
+  const favorites = [...mockDoctorFavorites.filter((f) => f.doctorId === doctorId), ...extraFavorites];
+  const templates = [...mockPrescriptionTemplates, ...extraTemplates].filter((t) => t.doctorId === doctorId && !deletedTemplateIds.includes(t.id));
+
+  function showToast(variant: ToastVariant, message: string) {
+    setToast({ key: Date.now(), variant, message });
+  }
+
+  function isDuplicate(genericName: string, dosage: string) {
+    return items.some((i) => i.genericName === genericName && i.dosage === dosage);
+  }
+
+  function addLineItem(item: Omit<PrescriptionLineItem, "id">) {
+    if (isDuplicate(item.genericName, item.dosage)) {
+      showToast("error", "Item already exist.");
+      return;
+    }
+    setItems((prev) => [...prev, { ...item, id: newId("rxi") }]);
+  }
+
+  function handleNewRxAdd(item: Omit<PrescriptionLineItem, "id">, addToFavorites: boolean) {
+    const wasDuplicate = isDuplicate(item.genericName, item.dosage);
+    addLineItem(item);
+    if (addToFavorites && !wasDuplicate) {
+      setExtraFavorites((prev) => [...prev, { id: newId("fav"), item: { ...item, id: newId("favi") } }]);
+    }
+  }
+
+  function handleTemplateAddAll(template: PrescriptionTemplate) {
+    template.items.forEach((item) => {
+      if (!isDuplicate(item.genericName, item.dosage)) {
+        setItems((prev) => [...prev, { ...item, id: newId("rxi") }]);
+      }
+    });
+  }
+
+  function handleSave() {
+    if (items.length === 0) {
+      showToast("error", "Select Prescriptions to continue this process!");
+      return;
+    }
+    if (isAddToTemplate && templateTitle.trim() === "") {
+      showToast("error", "Template title required!");
+      return;
+    }
+
+    // No backend in this build — writes go straight to the shared mock arrays
+    // (module-level, so they're visible on the very next page this session
+    // navigates to), the same way every other mock array is the single
+    // source of truth for its data. Replace-by-index rather than mutating the
+    // `group` prop object itself, which the React compiler disallows.
+    if (mode === "edit" && group) {
+      const idx = mockPrescriptionGroups.findIndex((g) => g.id === group.id);
+      if (idx !== -1) mockPrescriptionGroups[idx] = { ...group, items };
+    } else {
+      mockPrescriptionGroups.push({
+        id: newId("rxg"),
+        patientId,
+        doctorId,
+        bookingId: effectiveBookingId,
+        createdAt: new Date().toISOString().slice(0, 10),
+        items,
+      });
+    }
+    if (isAddToTemplate) {
+      mockPrescriptionTemplates.push({ id: newId("tpl"), doctorId, title: templateTitle, items });
+    }
+
+    if (embedded) {
+      onSaved?.();
+    } else {
+      router.push(`/doctor/patients/${patientId}?bookingId=${effectiveBookingId}&tab=prescriptions`);
+    }
+  }
+
+  return (
+    <div className={cn(!embedded && "mx-auto max-w-[64rem]", "space-y-lg")}>
+      {toast && <Toast key={toast.key} variant={toast.variant} message={toast.message} />}
+
+      <div className="flex items-center justify-between">
+        {!embedded && <h1 className="text-headline-md text-on-surface">Prescriptions</h1>}
+        <Button onClick={handleSave} className={cn(embedded && "ml-auto")}>
+          <Icon name="check" className="text-[16px]" />
+          Save
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-lg lg:grid-cols-2">
+        <Card className="space-y-md">
+          <div className="flex items-center justify-between">
+            <span className="text-label-md text-on-surface-variant">Add to Template</span>
+            <button
+              type="button"
+              onClick={() => setIsAddToTemplate((v) => !v)}
+              className={cn("h-6 w-11 rounded-full p-1 transition-colors", isAddToTemplate ? "bg-primary" : "bg-surface-container-high")}
+              aria-pressed={isAddToTemplate}
+            >
+              <span className={cn("block h-4 w-4 rounded-full bg-white transition-transform", isAddToTemplate && "translate-x-5")} />
+            </button>
+          </div>
+          {isAddToTemplate && (
+            <input
+              value={templateTitle}
+              onChange={(e) => setTemplateTitle(e.target.value)}
+              placeholder="Template Title"
+              className="w-full rounded-lg border border-outline-variant px-md py-sm"
+            />
+          )}
+          <LineItemList
+            items={items}
+            selectedIds={selectedIds}
+            onToggleSelect={(id) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))}
+            onToggleSelectAll={() => setSelectedIds(selectedIds.length === items.length ? [] : items.map((i) => i.id))}
+            onBulkDelete={() => {
+              setItems((prev) => prev.filter((i) => !selectedIds.includes(i.id)));
+              setSelectedIds([]);
+            }}
+            onEdit={setEditingItem}
+          />
+        </Card>
+
+        <Card>
+          <Tabs tabs={RX_TABS} activeId={rxTab} onChange={setRxTab} className="mb-md" />
+          {rxTab === "new" && <NewRxTab medicines={mockMedicines} onAdd={handleNewRxAdd} />}
+          {rxTab === "favorites" && <FavoritesTab favorites={favorites} onAdd={addLineItem} />}
+          {rxTab === "templates" && (
+            <TemplatesTab
+              templates={templates}
+              onAddAll={handleTemplateAddAll}
+              onAddNew={() => {
+                setEditingTemplate(null);
+                setTemplateModalOpen(true);
+              }}
+              onEdit={(t) => {
+                setEditingTemplate(t);
+                setTemplateModalOpen(true);
+              }}
+              onDelete={(t) => setTemplateDeleteTarget(t)}
+            />
+          )}
+        </Card>
+      </div>
+
+      <EditLineItemModal
+        item={editingItem}
+        onClose={() => setEditingItem(null)}
+        onSave={(updated) => {
+          setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+          setEditingItem(null);
+        }}
+      />
+
+      <TemplateModal
+        isOpen={templateModalOpen}
+        template={editingTemplate}
+        onClose={() => setTemplateModalOpen(false)}
+        onSave={(title, tplItems) => {
+          if (editingTemplate) {
+            const seedIdx = mockPrescriptionTemplates.findIndex((t) => t.id === editingTemplate.id);
+            if (seedIdx !== -1) {
+              mockPrescriptionTemplates[seedIdx] = { ...editingTemplate, title, items: tplItems };
+            } else {
+              setExtraTemplates((prev) => prev.map((t) => (t.id === editingTemplate.id ? { ...t, title, items: tplItems } : t)));
+            }
+          } else {
+            setExtraTemplates((prev) => [...prev, { id: newId("tpl"), doctorId, title, items: tplItems }]);
+          }
+          setTemplateModalOpen(false);
+        }}
+      />
+
+      <Modal
+        isOpen={templateDeleteTarget !== null}
+        onClose={() => setTemplateDeleteTarget(null)}
+        title="Delete Template?"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setTemplateDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setDeletedTemplateIds((prev) => [...prev, templateDeleteTarget!.id]);
+                setTemplateDeleteTarget(null);
+              }}
+            >
+              Delete
+            </Button>
+          </>
+        }
+      >
+        <p className="text-body-md text-on-surface-variant">Are you sure you want to delete this template?</p>
+      </Modal>
+    </div>
+  );
+}
