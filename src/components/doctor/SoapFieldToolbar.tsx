@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "@/components/ui/Icon";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
-import { mockSoapPhrases } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
 import type { SoapField, SoapPhrase } from "@/data/types";
+import type { Database } from "@/data/supabase-types";
 
-function newId(prefix: string) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+// SoapField ("chiefComplaint") -> soap_field enum ("ChiefComplaint") — every
+// value differs only by a capitalized first letter, so no lookup table needed.
+function toDbField(field: SoapField): Database["public"]["Enums"]["soap_field"] {
+  return (field.charAt(0).toUpperCase() + field.slice(1)) as Database["public"]["Enums"]["soap_field"];
 }
 
 export interface SoapFieldToolbarProps {
@@ -26,11 +29,22 @@ export interface SoapFieldToolbarProps {
 // friction. Inserting appends to whatever's already typed (a doctor adding
 // a canned finding to their own notes), never silently replaces it.
 export function SoapFieldToolbar({ doctorId, field, fieldLabel, value, onInsert }: SoapFieldToolbarProps) {
-  const [phrases, setPhrases] = useState<SoapPhrase[]>(() =>
-    mockSoapPhrases.filter((p) => p.doctorId === doctorId && p.field === field),
-  );
+  const [phrases, setPhrases] = useState<SoapPhrase[]>([]);
   const [saveOpen, setSaveOpen] = useState(false);
   const [label, setLabel] = useState("");
+
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("soap_phrases")
+        .select("id, doctor_id, field, label, body")
+        .eq("doctor_id", doctorId)
+        .eq("field", toDbField(field));
+      setPhrases((data ?? []).map((p) => ({ id: p.id, doctorId: p.doctor_id, field, label: p.label, text: p.body })));
+    }
+    load();
+  }, [doctorId, field]);
 
   function insertPhrase(id: string) {
     const phrase = phrases.find((p) => p.id === id);
@@ -38,11 +52,17 @@ export function SoapFieldToolbar({ doctorId, field, fieldLabel, value, onInsert 
     onInsert(value.trim() ? `${value.trim()} ${phrase.text}` : phrase.text);
   }
 
-  function savePhrase() {
+  async function savePhrase() {
     if (!label.trim() || !value.trim()) return;
-    const phrase: SoapPhrase = { id: newId("sp"), doctorId, field, label: label.trim(), text: value.trim() };
-    mockSoapPhrases.push(phrase);
-    setPhrases((prev) => [...prev, phrase]);
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("soap_phrases")
+      .insert({ doctor_id: doctorId, field: toDbField(field), label: label.trim(), body: value.trim() })
+      .select("id, doctor_id, field, label, body")
+      .single();
+    if (data) {
+      setPhrases((prev) => [...prev, { id: data.id, doctorId: data.doctor_id, field, label: data.label, text: data.body }]);
+    }
     setLabel("");
     setSaveOpen(false);
   }

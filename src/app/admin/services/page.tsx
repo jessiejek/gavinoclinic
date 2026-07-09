@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { mockServices, mockDoctors } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
+import { mockDoctors } from "@/data/mock";
 import type { ManagedService } from "@/data/types";
 
 const CATEGORIES: ManagedService["category"][] = ["Consultation", "Procedure", "Laboratory", "Diagnostic"];
@@ -21,14 +22,42 @@ const BLANK_FORM = {
 // Stitch services_catalog — hard delete only, per admin.md §7 (no soft-delete
 // path despite the separate isActive toggle).
 export default function AdminServicesPage() {
-  const [services, setServices] = useState(mockServices);
+  const [services, setServices] = useState<ManagedService[]>([]);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null | "new">(null);
   // admin.md §7: Create/Edit modal was fully decorative (no wired inputs,
   // Save didn't persist) — found during the field-by-field audit.
   const [form, setForm] = useState(BLANK_FORM);
 
-  function toggleActive(id: string) {
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase.from("services").select("*").order("category").order("name");
+      if (data) {
+        setServices(
+          data.map((s) => ({
+            id: s.service_id,
+            name: s.name,
+            category: s.category,
+            description: s.description ?? undefined,
+            price: Number(s.price),
+            isActive: s.is_active,
+            // doctor_services (many-to-many) stays mock-scoped until Phase 5
+            // migrates real doctors — there's no real doctor to join against
+            // yet, so "Assigned Doctors" here is display-only for now.
+            doctorNames: [],
+          })),
+        );
+      }
+    }
+    load();
+  }, []);
+
+  async function toggleActive(id: string) {
+    const target = services.find((s) => s.id === id);
+    if (!target) return;
+    const supabase = createClient();
+    await supabase.from("services").update({ is_active: !target.isActive }).eq("service_id", id);
     setServices((prev) => prev.map((s) => (s.id === id ? { ...s, isActive: !s.isActive } : s)));
   }
 
@@ -49,14 +78,26 @@ export default function AdminServicesPage() {
     }));
   }
 
-  function saveService() {
+  async function saveService() {
     if (!form.name.trim() || !form.price) return;
+    const supabase = createClient();
     if (editingId === "new") {
-      setServices((prev) => [
-        ...prev,
-        { id: `s${Date.now()}`, name: form.name, category: form.category, description: form.description || undefined, price: Number(form.price), isActive: true, doctorNames: form.doctorNames },
-      ]);
+      const { data } = await supabase
+        .from("services")
+        .insert({ name: form.name, category: form.category, description: form.description || null, price: Number(form.price) })
+        .select("service_id")
+        .single();
+      if (data) {
+        setServices((prev) => [
+          ...prev,
+          { id: data.service_id, name: form.name, category: form.category, description: form.description || undefined, price: Number(form.price), isActive: true, doctorNames: form.doctorNames },
+        ]);
+      }
     } else if (editingId) {
+      await supabase
+        .from("services")
+        .update({ name: form.name, category: form.category, description: form.description || null, price: Number(form.price) })
+        .eq("service_id", editingId);
       setServices((prev) =>
         prev.map((s) =>
           s.id === editingId
@@ -117,7 +158,10 @@ export default function AdminServicesPage() {
             <Button variant="secondary" onClick={() => setDeletingId(null)}>Cancel</Button>
             <Button
               variant="danger"
-              onClick={() => {
+              onClick={async () => {
+                if (!deletingId) return;
+                const supabase = createClient();
+                await supabase.from("services").delete().eq("service_id", deletingId);
                 setServices((prev) => prev.filter((s) => s.id !== deletingId));
                 setDeletingId(null);
               }}
@@ -169,7 +213,10 @@ export default function AdminServicesPage() {
             className="w-full rounded-lg border border-outline-variant px-md py-sm"
           />
           <div>
-            <p className="mb-sm text-label-md text-on-surface-variant">Assigned Doctors</p>
+            <p className="text-label-md text-on-surface-variant">Assigned Doctors</p>
+            <p className="mb-sm text-label-sm text-on-surface-variant">
+              Not saved yet — real doctor assignment lands once doctors themselves are migrated (Phase 5).
+            </p>
             <div className="space-y-xs">
               {mockDoctors.map((d) => (
                 <label key={d.id} className="flex items-center gap-sm text-body-md text-on-surface">

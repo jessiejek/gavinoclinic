@@ -1,12 +1,15 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Tabs } from "@/components/ui/Tabs";
 import { Button } from "@/components/ui/Button";
 import { Toast } from "@/components/ui/Toast";
+import { createClient } from "@/lib/supabase/client";
+import { dayNameToIndex, indexToDayName } from "@/lib/days";
 import { mockSettings, mockOperatingHours } from "@/data/mock";
+import type { ClinicSettings, OperatingHours } from "@/data/types";
 
 const TABS = [
   { id: "general", label: "General" },
@@ -27,22 +30,104 @@ const PAYMENT_METHODS = ["Cash", "GCash", "Maya", "BankTransfer"];
 export default function AdminSettingsPage() {
   const [tab, setTab] = useState("general");
   const [bumpConfirmOpen, setBumpConfirmOpen] = useState(false);
-  const [settings, setSettings] = useState(mockSettings);
-  const [hours, setHours] = useState(mockOperatingHours);
+  const [settings, setSettings] = useState<ClinicSettings>(mockSettings);
+  const [hours, setHours] = useState<OperatingHours[]>(mockOperatingHours);
   const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const faviconInputRef = useRef<HTMLInputElement>(null);
 
-  function saveSettings() {
-    // No backend in this build — commit straight to the shared mock object
-    // (module-level, so it survives navigating away and back), the same
-    // pattern used for every other mock "write" in this app.
-    Object.assign(mockSettings, settings);
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [settingsRes, hoursRes, methodsRes] = await Promise.all([
+        supabase.from("clinic_settings").select("*").eq("id", 1).single(),
+        supabase.from("clinic_operating_hours").select("*").order("day_of_week"),
+        supabase.from("clinic_accepted_payment_methods").select("payment_method"),
+      ]);
+      if (settingsRes.data) {
+        const s = settingsRes.data;
+        setSettings({
+          clinicName: s.clinic_name,
+          address: s.address,
+          contactNumber: s.contact_number ?? undefined,
+          email: s.email ?? undefined,
+          description: s.description ?? undefined,
+          defaultPaymentMode: s.default_payment_mode,
+          acceptedPaymentMethods: (methodsRes.data ?? []).map((m) => m.payment_method),
+          refundPolicy: s.refund_policy ?? undefined,
+          consentVersion: s.consent_version,
+          primaryColor: s.primary_color ?? undefined,
+          secondaryColor: s.secondary_color ?? undefined,
+          privacyPolicyText: s.privacy_policy_text ?? undefined,
+          logoUrl: s.logo_url ?? undefined,
+          faviconUrl: s.favicon_url ?? undefined,
+          websiteUrl: s.website_url ?? undefined,
+        });
+      }
+      if (hoursRes.data) {
+        setHours(
+          hoursRes.data.map((h) => ({
+            day: indexToDayName(h.day_of_week),
+            isClosed: h.is_closed,
+            openTime: h.open_time ?? "",
+            closeTime: h.close_time ?? "",
+          })),
+        );
+      }
+      setLoaded(true);
+    }
+    load();
+  }, []);
+
+  async function saveSettings() {
+    const supabase = createClient();
+    // logoUrl/faviconUrl deliberately excluded — Upload Logo/Favicon only
+    // produce a local blob: preview today (real Storage upload is Phase 9),
+    // and a blob: URL is meaningless outside this browser session, so it's
+    // never written to the real row.
+    await supabase
+      .from("clinic_settings")
+      .update({
+        clinic_name: settings.clinicName,
+        address: settings.address,
+        contact_number: settings.contactNumber || null,
+        email: settings.email || null,
+        description: settings.description || null,
+        default_payment_mode: settings.defaultPaymentMode,
+        refund_policy: settings.refundPolicy || null,
+        primary_color: settings.primaryColor || null,
+        secondary_color: settings.secondaryColor || null,
+        website_url: settings.websiteUrl || null,
+        privacy_policy_text: settings.privacyPolicyText || null,
+      })
+      .eq("id", 1);
+
+    // Presence-based table (Database-Schema-Design.md §... — a row's
+    // existence means "accepted," no boolean column) — delete-all-reinsert
+    // is the documented simplest-correct approach, diffing is an optimization
+    // for later if it's ever needed.
+    await supabase.from("clinic_accepted_payment_methods").delete().not("payment_method", "is", null);
+    if (settings.acceptedPaymentMethods.length > 0) {
+      await supabase
+        .from("clinic_accepted_payment_methods")
+        .insert(settings.acceptedPaymentMethods.map((m) => ({ payment_method: m as "Cash" | "GCash" | "Maya" | "BankTransfer" })));
+    }
+
     setSavedAt(new Date().toLocaleTimeString());
   }
 
-  function saveHours() {
-    hours.forEach((h, i) => Object.assign(mockOperatingHours[i], h));
+  async function saveHours() {
+    const supabase = createClient();
+    await supabase.from("clinic_operating_hours").upsert(
+      hours.map((h) => ({
+        day_of_week: dayNameToIndex(h.day),
+        is_closed: h.isClosed,
+        open_time: h.openTime || null,
+        close_time: h.closeTime || null,
+      })),
+      { onConflict: "day_of_week" },
+    );
     setSavedAt(new Date().toLocaleTimeString());
   }
 
@@ -65,7 +150,9 @@ export default function AdminSettingsPage() {
         {savedAt && <Toast key={savedAt} variant="success" message={`Settings saved at ${savedAt}.`} />}
         <Tabs tabs={TABS} activeId={tab} onChange={setTab} className="mb-lg" />
 
-        {tab === "general" && (
+        {!loaded && <p className="text-body-md text-on-surface-variant">Loading settings…</p>}
+
+        {loaded && tab === "general" && (
           <div className="space-y-md">
             <input
               placeholder="Clinic Name*"
@@ -102,7 +189,7 @@ export default function AdminSettingsPage() {
           </div>
         )}
 
-        {tab === "hours" && (
+        {loaded && tab === "hours" && (
           <div className="space-y-sm">
             {hours.map((h, i) => (
               <div key={h.day} className="flex items-center gap-md">
@@ -137,7 +224,7 @@ export default function AdminSettingsPage() {
           </div>
         )}
 
-        {tab === "payments" && (
+        {loaded && tab === "payments" && (
           <div className="space-y-md">
             <select
               value={settings.defaultPaymentMode}
@@ -171,7 +258,7 @@ export default function AdminSettingsPage() {
           </div>
         )}
 
-        {tab === "privacy" && (
+        {loaded && tab === "privacy" && (
           <div className="space-y-md">
             <textarea
               placeholder="Privacy Policy Text"
@@ -184,13 +271,15 @@ export default function AdminSettingsPage() {
             <p className="text-label-md text-on-surface-variant">Current Consent Version: {settings.consentVersion}</p>
             <Button
               variant="secondary"
-              onClick={() => {
+              onClick={async () => {
                 if (!bumpConfirmOpen) {
                   setBumpConfirmOpen(true);
                   return;
                 }
-                setSettings((prev) => ({ ...prev, consentVersion: prev.consentVersion + 1 }));
-                Object.assign(mockSettings, { consentVersion: settings.consentVersion + 1 });
+                const nextVersion = settings.consentVersion + 1;
+                const supabase = createClient();
+                await supabase.from("clinic_settings").update({ consent_version: nextVersion }).eq("id", 1);
+                setSettings((prev) => ({ ...prev, consentVersion: nextVersion }));
                 setBumpConfirmOpen(false);
               }}
             >
@@ -204,8 +293,11 @@ export default function AdminSettingsPage() {
           </div>
         )}
 
-        {tab === "branding" && (
+        {loaded && tab === "branding" && (
           <div className="space-y-md">
+            <p className="text-label-sm text-on-surface-variant">
+              Logo/Favicon uploads are preview-only for now — real storage + persistence lands in a later phase.
+            </p>
             <div className="flex items-center gap-md">
               <input
                 ref={logoInputRef}

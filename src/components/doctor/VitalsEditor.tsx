@@ -1,18 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/ui/Toast";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
-import { mockVitalFieldTemplates, mockVitalReadings } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
+import { mockVitalFieldTemplates } from "@/data/mock";
 import type { VitalFieldTemplate } from "@/data/types";
-
-function newId(prefix: string) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
 
 interface VitalInputCardProps {
   template: VitalFieldTemplate;
@@ -63,16 +60,34 @@ export interface VitalsEditorProps {
 // inline in a Drawer from the consultation page — navigating away to a whole
 // new route just to log vitals mid-consultation was the UX problem this fixes.
 export function VitalsEditor({ bookingId, patientId, onSaved }: VitalsEditorProps) {
-  const existingReadings = mockVitalReadings.filter((r) => r.bookingId === bookingId);
-  const defaultTemplates = mockVitalFieldTemplates.filter((t) => t.isDefault);
-  const otherTemplates = mockVitalFieldTemplates.filter((t) => !t.isDefault);
+  // vital_field_templates rarely changes — fetch once per mount rather than
+  // re-querying on every keystroke (Implementation-Phases/03-reference-clinic-data.md
+  // §3d). Seeded from the mock catalog so the grid isn't empty for the one
+  // render before the real fetch resolves.
+  const [templates, setTemplates] = useState<VitalFieldTemplate[]>(mockVitalFieldTemplates);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [visibleOtherIds, setVisibleOtherIds] = useState<string[]>([]);
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [templatesRes, readingsRes] = await Promise.all([
+        supabase.from("vital_field_templates").select("*").order("description"),
+        supabase.from("patient_vital_readings").select("template_id, value").eq("booking_id", bookingId),
+      ]);
+      const fetchedTemplates = templatesRes.data
+        ? templatesRes.data.map((t) => ({ id: t.template_id, description: t.description, formKey: t.form_key, unit: t.unit, icon: t.icon, isDefault: t.is_default }))
+        : mockVitalFieldTemplates;
+      if (templatesRes.data) setTemplates(fetchedTemplates);
+      const existingReadings = (readingsRes.data ?? []).map((r) => ({ templateId: r.template_id, value: r.value }));
+      const otherTemplateIds = new Set(fetchedTemplates.filter((t) => !t.isDefault).map((t) => t.id));
+      setValues(Object.fromEntries(existingReadings.map((r) => [r.templateId, r.value])));
+      setVisibleOtherIds(existingReadings.filter((r) => otherTemplateIds.has(r.templateId)).map((r) => r.templateId));
+    }
+    load();
+  }, [bookingId]);
+  const defaultTemplates = templates.filter((t) => t.isDefault);
+  const otherTemplates = templates.filter((t) => !t.isDefault);
 
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(existingReadings.map((r) => [r.templateId, r.value])),
-  );
-  const [visibleOtherIds, setVisibleOtherIds] = useState<string[]>(() =>
-    existingReadings.filter((r) => otherTemplates.some((t) => t.id === r.templateId)).map((r) => r.templateId),
-  );
   const [othersModalOpen, setOthersModalOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -95,28 +110,25 @@ export function VitalsEditor({ bookingId, patientId, onSaved }: VitalsEditorProp
     });
   }
 
-  function confirmSave() {
+  async function confirmSave() {
     setConfirmOpen(false);
-    // No backend in this build — writes go straight to the shared mock array
-    // (module-level, so every other view reading mockVitalReadings for this
-    // booking picks it up immediately), matching the pattern already used for
-    // mockPrescriptionGroups. Blank fields remove any existing row instead of
-    // saving an empty value.
+    // One row per template with a non-empty value; blank fields delete the
+    // row (Implementation-Phases/07-consultations-vitals.md §7c).
+    const supabase = createClient();
     const relevantTemplateIds = [...defaultTemplates.map((t) => t.id), ...visibleOtherIds];
-    const today = new Date().toISOString().slice(0, 10);
-    relevantTemplateIds.forEach((templateId) => {
-      const value = (values[templateId] ?? "").trim();
-      const idx = mockVitalReadings.findIndex((r) => r.bookingId === bookingId && r.templateId === templateId);
-      if (value === "") {
-        if (idx !== -1) mockVitalReadings.splice(idx, 1);
-        return;
-      }
-      if (idx !== -1) {
-        mockVitalReadings[idx] = { ...mockVitalReadings[idx], value, recordedAt: today };
-      } else {
-        mockVitalReadings.push({ id: newId("vr"), bookingId, patientId, templateId, value, recordedAt: today });
-      }
-    });
+    await Promise.all(
+      relevantTemplateIds.map(async (templateId) => {
+        const value = (values[templateId] ?? "").trim();
+        if (value === "") {
+          await supabase.from("patient_vital_readings").delete().eq("booking_id", bookingId).eq("template_id", templateId);
+        } else {
+          await supabase.from("patient_vital_readings").upsert(
+            { booking_id: bookingId, patient_id: patientId, template_id: templateId, value },
+            { onConflict: "booking_id,template_id" },
+          );
+        }
+      }),
+    );
     setSavedAt(new Date().toLocaleTimeString());
     onSaved?.();
   }

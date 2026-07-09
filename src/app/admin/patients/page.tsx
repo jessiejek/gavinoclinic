@@ -1,44 +1,94 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { mockPatientSummaries } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
+import type { PatientSummary } from "@/data/types";
 
 const BLANK_NEW_PATIENT = { firstName: "", lastName: "", dateOfBirth: "", contactNumber: "", sex: "" as "" | "Male" | "Female" };
+
+// user_id null + is_guest true/false is the schema's own resolution for
+// NoAccount vs AccountUnknown (see schema.sql's comment on patients.is_guest)
+// — not a stored enum, so every real reader derives it the same way.
+function accountStatus(userId: string | null, isGuest: boolean): PatientSummary["accountStatus"] {
+  if (userId) return "LinkedAccount";
+  return isGuest ? "NoAccount" : "AccountUnknown";
+}
 
 // Stitch patients_list_admin.
 export default function AdminPatientsPage() {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [patients, setPatients] = useState(mockPatientSummaries);
+  const [patients, setPatients] = useState<PatientSummary[]>([]);
   const [newPatient, setNewPatient] = useState(BLANK_NEW_PATIENT);
   const rows = patients.filter((p) =>
     `${p.fullName} ${p.patientCode} ${p.contactNumber} ${p.email}`.toLowerCase().includes(search.toLowerCase()),
   );
 
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase.from("patients").select("*").order("created_at", { ascending: false });
+      if (data) {
+        setPatients(
+          data.map((p) => ({
+            id: p.patient_id,
+            patientCode: p.patient_code,
+            fullName: `${p.first_name} ${p.last_name}`,
+            sex: p.sex,
+            dateOfBirth: p.date_of_birth,
+            contactNumber: p.contact_number ?? "",
+            email: p.email,
+            accountStatus: accountStatus(p.user_id, p.is_guest),
+          })),
+        );
+      }
+    }
+    load();
+  }, []);
+
   const canCreate = newPatient.firstName.trim() !== "" && newPatient.lastName.trim() !== "" && newPatient.dateOfBirth.trim() !== "" && newPatient.sex !== "";
 
-  function handleCreate() {
+  async function handleCreate() {
     if (!canCreate) return;
-    setPatients((prev) => [
-      ...prev,
-      {
-        id: `p-new-${Date.now()}`,
-        patientCode: `MF-${Math.floor(1000 + Math.random() * 9000)}`,
-        fullName: `${newPatient.firstName.trim()} ${newPatient.lastName.trim()}`,
+    const supabase = createClient();
+    const patientCode = `MF-${Math.floor(1000 + Math.random() * 9000)}`;
+    const { data, error } = await supabase
+      .from("patients")
+      .insert({
+        patient_code: patientCode,
+        first_name: newPatient.firstName.trim(),
+        last_name: newPatient.lastName.trim(),
+        date_of_birth: newPatient.dateOfBirth,
         sex: newPatient.sex as "Male" | "Female",
-        dateOfBirth: newPatient.dateOfBirth,
-        contactNumber: newPatient.contactNumber,
+        contact_number: newPatient.contactNumber || null,
         email: "",
-        accountStatus: "NoAccount",
-      },
-    ]);
+        is_guest: true,
+        user_id: null,
+      })
+      .select("*")
+      .single();
+    if (!error && data) {
+      setPatients((prev) => [
+        {
+          id: data.patient_id,
+          patientCode: data.patient_code,
+          fullName: `${data.first_name} ${data.last_name}`,
+          sex: data.sex,
+          dateOfBirth: data.date_of_birth,
+          contactNumber: data.contact_number ?? "",
+          email: data.email,
+          accountStatus: accountStatus(data.user_id, data.is_guest),
+        },
+        ...prev,
+      ]);
+    }
     setNewPatient(BLANK_NEW_PATIENT);
     setAddOpen(false);
   }

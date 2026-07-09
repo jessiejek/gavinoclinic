@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
-import { mockServices, mockDoctors } from "@/data/mock";
-import type { Doctor, DoctorScheduleDay } from "@/data/types";
-
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+import { createDoctor } from "@/app/actions/createDoctor";
+import { createClient } from "@/lib/supabase/client";
+import { DAYS, dayNameToIndex } from "@/lib/days";
+import { mockServices } from "@/data/mock";
+import type { Doctor, DoctorScheduleDay, ManagedService } from "@/data/types";
 
 function defaultSchedule(): DoctorScheduleDay[] {
   return DAYS.map((day) => ({ day, isActive: day !== "Sun" && day !== "Sat", startTime: "08:00", endTime: "17:00" }));
@@ -27,9 +28,8 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
   const router = useRouter();
   const [name, setName] = useState(doctor?.name ?? "");
   const [email, setEmail] = useState(doctor?.email ?? "");
-  // Never persisted anywhere — there's no real auth backend in this build for
-  // a temporary password to be sent to in the first place.
-  const [tempPassword, setTempPassword] = useState("");
+  const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState("");
   const [specialization, setSpecialization] = useState(doctor?.specialization ?? "");
   const [consultationFee, setConsultationFee] = useState(String(doctor?.consultationFee ?? ""));
   const [licenseNumber, setLicenseNumber] = useState(doctor?.licenseNumber ?? "");
@@ -38,10 +38,31 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
   const [status, setStatus] = useState<"Active" | "Inactive" | "OnLeave">(doctor?.status ?? "Active");
   const [slotDurationMinutes, setSlotDurationMinutes] = useState(String(doctor?.slotDurationMinutes ?? 30));
   const [bio, setBio] = useState(doctor?.bio ?? "");
-  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(doctor?.services.map((s) => s.id) ?? []);
   const [schedule, setSchedule] = useState<DoctorScheduleDay[]>(doctor?.schedule ?? defaultSchedule());
+  // Assign to Services now writes to the real doctor_services junction, so
+  // it needs the real services catalog (Implementation-Phases/03-reference-clinic-data.md
+  // already migrated admin/services off mockServices — this form fell behind
+  // until now), not the mock one.
+  const [services, setServices] = useState<ManagedService[]>(mockServices);
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase.from("services").select("*").order("name");
+      if (data) {
+        setServices(
+          data.map((s) => ({ id: s.service_id, name: s.name, category: s.category, description: s.description ?? undefined, price: Number(s.price), isActive: s.is_active, doctorNames: [] })),
+        );
+      }
+    }
+    load();
+  }, []);
 
-  const canSave = name.trim() !== "" && specialization.trim() !== "" && consultationFee.trim() !== "";
+  const canSave =
+    name.trim() !== "" &&
+    specialization.trim() !== "" &&
+    consultationFee.trim() !== "" &&
+    (mode === "edit" || email.trim() !== "");
 
   function toggleService(id: string) {
     setSelectedServiceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -55,42 +76,97 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
     setSchedule((prev) => prev.map((d) => (d.day === day ? { ...d, ...patch } : d)));
   }
 
-  function handleSave() {
+  async function handleSave() {
     if (!canSave) return;
 
-    const savedDoctor: Doctor = {
-      id: doctor?.id ?? `d-new-${Date.now()}`,
-      name,
-      specialization,
-      consultationFee: Number(consultationFee) || 0,
-      bio,
-      rating: doctor?.rating ?? 0,
-      reviewCount: doctor?.reviewCount ?? 0,
-      dayStatus: doctor?.dayStatus ?? "Available",
-      services:
-        mode === "create"
-          ? mockServices
-              .filter((s) => selectedServiceIds.includes(s.id))
-              .map((s) => ({ id: s.id, name: s.name, category: s.category, price: s.price, durationMinutes: Number(slotDurationMinutes) || 30 }))
-          : doctor!.services,
-      schedule,
-      licenseNumber,
-      ptrNumber,
-      s2Number,
-      email,
-      status,
-      slotDurationMinutes: Number(slotDurationMinutes) || 30,
-    };
-
-    // No backend in this build — commit straight to the shared mock array
-    // (module-level, so it's visible on the very next page this session
-    // navigates to), the same pattern used for every other mock "write".
-    if (mode === "edit" && doctor) {
-      const idx = mockDoctors.findIndex((d) => d.id === doctor.id);
-      if (idx !== -1) mockDoctors[idx] = savedDoctor;
-    } else {
-      mockDoctors.push(savedDoctor);
+    // Mirror doctor_schedules' own check constraint (not is_active or
+    // end_time > start_time) before writing, same as doctor/schedule/page.tsx.
+    const invalidDay = schedule.find((d) => d.isActive && !(d.endTime > d.startTime));
+    if (invalidDay) {
+      setInviteError(`${invalidDay.day}: end time must be after start time.`);
+      return;
     }
+
+    setInviteError("");
+    setInviting(true);
+
+    if (mode === "create") {
+      // One server action fans out into all 4 tables with rollback on any
+      // partial failure (Implementation-Phases/05-doctors-staff.md) —
+      // replaces the old inviteStaffMember + 2 separate client-side inserts.
+      const result = await createDoctor({
+        email: email.trim().toLowerCase(),
+        fullName: name,
+        specialization,
+        consultationFee: Number(consultationFee) || 0,
+        bio,
+        licenseNumber,
+        ptrNumber,
+        s2Number,
+        slotDurationMinutes: Number(slotDurationMinutes) || 30,
+        serviceIds: selectedServiceIds,
+        schedule,
+      });
+      setInviting(false);
+      if (!result.success) {
+        setInviteError(result.error);
+        return;
+      }
+      router.push("/admin/doctors");
+      return;
+    }
+
+    // Edit mode — doctor is guaranteed real here (Phase 5.4 migrated the
+    // list/edit-by-id page off mockDoctors), no invite step needed.
+    const supabase = createClient();
+    const doctorId = doctor!.id;
+
+    const { error: doctorError } = await supabase
+      .from("doctors")
+      .update({
+        specialization,
+        consultation_fee: Number(consultationFee) || 0,
+        bio: bio || null,
+        license_number: licenseNumber || null,
+        ptr_number: ptrNumber || null,
+        s2_number: s2Number || null,
+        slot_duration_minutes: Number(slotDurationMinutes) || 30,
+      })
+      .eq("doctor_id", doctorId);
+    if (doctorError) {
+      setInviting(false);
+      setInviteError("Could not save the doctor profile.");
+      return;
+    }
+
+    await supabase.from("staff_accounts").update({ full_name: name, status }).eq("staff_id", doctorId);
+
+    // Services can shrink or grow arbitrarily (unlike the fixed 7-row weekly
+    // schedule), so delete-all-reinsert is the simplest correct approach —
+    // same pattern already used for clinic_accepted_payment_methods.
+    await supabase.from("doctor_services").delete().eq("doctor_id", doctorId);
+    if (selectedServiceIds.length > 0) {
+      await supabase.from("doctor_services").insert(
+        selectedServiceIds.map((serviceId) => ({
+          doctor_id: doctorId,
+          service_id: serviceId,
+          duration_minutes: Number(slotDurationMinutes) || 30,
+        })),
+      );
+    }
+
+    await supabase.from("doctor_schedules").upsert(
+      schedule.map((d) => ({
+        doctor_id: doctorId,
+        day_of_week: dayNameToIndex(d.day),
+        is_active: d.isActive,
+        start_time: d.startTime,
+        end_time: d.endTime,
+      })),
+      { onConflict: "doctor_id,day_of_week" },
+    );
+
+    setInviting(false);
     router.push("/admin/doctors");
   }
 
@@ -99,6 +175,12 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
       <h2 className="text-headline-lg text-on-surface">{mode === "create" ? "Add Doctor" : `Edit ${doctor?.name}`}</h2>
 
       <Card className="space-y-md">
+        {inviteError && <p className="rounded-lg bg-error-container px-md py-sm text-body-sm text-on-error-container">{inviteError}</p>}
+        {mode === "create" && (
+          <p className="text-label-sm text-on-surface-variant">
+            A real invite email will be sent — the account starts as &ldquo;Invited&rdquo; and becomes Active on their first login.
+          </p>
+        )}
         <div className="flex h-20 w-20 items-center justify-center rounded-full bg-surface-container-high">
           <Icon name="person" className="text-[32px] text-on-surface-variant" />
         </div>
@@ -111,15 +193,6 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
             disabled={mode === "edit"}
             className="rounded-lg border border-outline-variant px-md py-sm disabled:opacity-50"
           />
-          {mode === "create" && (
-            <input
-              placeholder="Temporary Password*"
-              type="password"
-              value={tempPassword}
-              onChange={(e) => setTempPassword(e.target.value)}
-              className="rounded-lg border border-outline-variant px-md py-sm"
-            />
-          )}
           <input placeholder="Specialty*" value={specialization} onChange={(e) => setSpecialization(e.target.value)} className="rounded-lg border border-outline-variant px-md py-sm" />
           <input
             placeholder="Consultation Fee*"
@@ -132,11 +205,13 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
           <input placeholder="PRC License Number" value={licenseNumber} onChange={(e) => setLicenseNumber(e.target.value)} className="rounded-lg border border-outline-variant px-md py-sm" />
           <input placeholder="PTR Number" value={ptrNumber} onChange={(e) => setPtrNumber(e.target.value)} className="rounded-lg border border-outline-variant px-md py-sm" />
           <input placeholder="S2 Number" value={s2Number} onChange={(e) => setS2Number(e.target.value)} className="rounded-lg border border-outline-variant px-md py-sm" />
-          <select value={status} onChange={(e) => setStatus(e.target.value as "Active" | "Inactive" | "OnLeave")} className="rounded-lg border border-outline-variant px-md py-sm">
-            <option value="Active">Active</option>
-            <option value="Inactive">Inactive</option>
-            <option value="OnLeave">OnLeave</option>
-          </select>
+          {mode === "edit" && (
+            <select value={status} onChange={(e) => setStatus(e.target.value as "Active" | "Inactive" | "OnLeave")} className="rounded-lg border border-outline-variant px-md py-sm">
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+              <option value="OnLeave">OnLeave</option>
+            </select>
+          )}
           <input
             placeholder="Slot Duration (min)"
             value={slotDurationMinutes}
@@ -147,19 +222,17 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
         <textarea placeholder="Bio" value={bio} onChange={(e) => setBio(e.target.value)} rows={3} className="w-full rounded-lg border border-outline-variant p-md" />
       </Card>
 
-      {mode === "create" && (
-        <Card>
-          <h3 className="mb-md text-headline-sm text-on-surface">Assign to Services</h3>
-          <div className="space-y-sm">
-            {mockServices.map((s) => (
-              <label key={s.id} className="flex items-center gap-sm text-body-md">
-                <input type="checkbox" checked={selectedServiceIds.includes(s.id)} onChange={() => toggleService(s.id)} className="h-5 w-5" />
-                {s.name}
-              </label>
-            ))}
-          </div>
-        </Card>
-      )}
+      <Card>
+        <h3 className="mb-md text-headline-sm text-on-surface">Assign to Services</h3>
+        <div className="space-y-sm">
+          {services.map((s) => (
+            <label key={s.id} className="flex items-center gap-sm text-body-md">
+              <input type="checkbox" checked={selectedServiceIds.includes(s.id)} onChange={() => toggleService(s.id)} className="h-5 w-5" />
+              {s.name}
+            </label>
+          ))}
+        </div>
+      </Card>
 
       <Card>
         <h3 className="mb-md text-headline-sm text-on-surface">Weekly Schedule</h3>
@@ -192,7 +265,9 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
         </div>
       </Card>
 
-      <Button onClick={handleSave} disabled={!canSave}>{mode === "create" ? "Create" : "Save"}</Button>
+      <Button onClick={handleSave} disabled={!canSave || inviting}>
+        {inviting ? (mode === "create" ? "Sending invite…" : "Saving…") : mode === "create" ? "Create" : "Save"}
+      </Button>
     </div>
   );
 }

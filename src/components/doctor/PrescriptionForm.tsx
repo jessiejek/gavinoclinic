@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -9,12 +9,12 @@ import { Tabs } from "@/components/ui/Tabs";
 import { Toast, type ToastVariant } from "@/components/ui/Toast";
 import { Icon } from "@/components/ui/Icon";
 import { cn } from "@/lib/cn";
-import { mockMedicines, mockDoctorFavorites, mockPrescriptionTemplates, mockPrescriptionGroups } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
+import { mockMedicines } from "@/data/mock";
 import type { PrescriptionLineItem, PrescriptionGroup, PrescriptionTemplate, Medicine } from "@/data/types";
+import type { Database } from "@/data/supabase-types";
 
-// Matches ME_DOCTOR_ID in doctor/dashboard and doctor/appointments — the mock
-// "logged in as" doctor whose Favorites/Templates this builder reads/writes.
-const ME_DOCTOR_ID = "d1";
+type DbTemplateItem = Database["public"]["Tables"]["prescription_template_items"]["Row"];
 
 function newId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -305,11 +305,13 @@ const RX_TABS = [
 interface TemplateModalProps {
   isOpen: boolean;
   template: PrescriptionTemplate | null; // null = creating a new one
+  medicines: Medicine[];
+  favorites: { id: string; item: PrescriptionLineItem }[];
   onClose: () => void;
-  onSave: (title: string, items: PrescriptionLineItem[]) => void;
+  onSave: (title: string, items: PrescriptionLineItem[]) => void | Promise<void>;
 }
 
-function TemplateModal({ isOpen, template, onClose, onSave }: TemplateModalProps) {
+function TemplateModal({ isOpen, template, medicines, favorites, onClose, onSave }: TemplateModalProps) {
   const [title, setTitle] = useState(template?.title ?? "");
   const [items, setItems] = useState<PrescriptionLineItem[]>(template?.items ?? []);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -345,13 +347,8 @@ function TemplateModal({ isOpen, template, onClose, onSave }: TemplateModalProps
         </div>
         <div>
           <Tabs tabs={RX_TABS.slice(0, 2)} activeId={tab} onChange={setTab} className="mb-md" />
-          {tab === "new" && <NewRxTab medicines={mockMedicines} onAdd={(item) => addItem(item)} />}
-          {tab === "favorites" && (
-            <FavoritesTab
-              favorites={mockDoctorFavorites.filter((f) => f.doctorId === ME_DOCTOR_ID)}
-              onAdd={(item) => addItem(item)}
-            />
-          )}
+          {tab === "new" && <NewRxTab medicines={medicines} onAdd={(item) => addItem(item)} />}
+          {tab === "favorites" && <FavoritesTab favorites={favorites} onAdd={(item) => addItem(item)} />}
         </div>
       </div>
       <div className="mt-lg flex justify-end">
@@ -403,16 +400,61 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
   const [templateTitle, setTemplateTitle] = useState("");
   const [rxTab, setRxTab] = useState("new");
   const [toast, setToast] = useState<{ key: number; variant: ToastVariant; message: string } | null>(null);
-  const [extraFavorites, setExtraFavorites] = useState<{ id: string; item: PrescriptionLineItem }[]>([]);
-  const [extraTemplates, setExtraTemplates] = useState<PrescriptionTemplate[]>([]);
+  const [favorites, setFavorites] = useState<{ id: string; item: PrescriptionLineItem }[]>([]);
+  const [templates, setTemplates] = useState<PrescriptionTemplate[]>([]);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<PrescriptionTemplate | null>(null);
   const [templateDeleteTarget, setTemplateDeleteTarget] = useState<PrescriptionTemplate | null>(null);
-  const [deletedTemplateIds, setDeletedTemplateIds] = useState<string[]>([]);
+  // Rarely changes — fetch once per mount (Implementation-Phases/03-reference-clinic-data.md
+  // §3d), seeded from mock so the search isn't empty for the one render
+  // before the real fetch resolves.
+  const [medicines, setMedicines] = useState<Medicine[]>(mockMedicines);
+
+  function toTemplate(t: { template_id: string; doctor_id: string; title: string; is_system_template: boolean; prescription_template_items: DbTemplateItem[] }): PrescriptionTemplate {
+    return {
+      id: t.template_id,
+      doctorId: t.doctor_id,
+      title: t.title,
+      isSystemTemplate: t.is_system_template,
+      items: t.prescription_template_items.map((i) => ({
+        id: i.id,
+        rxId: i.medicine_id,
+        genericName: i.generic_name,
+        dosage: i.dosage,
+        quantity: i.quantity,
+        instruction: i.instruction ?? "",
+        isControlledSubstance: i.is_controlled_substance,
+      })),
+    };
+  }
+
+  async function reloadFavoritesAndTemplates() {
+    const supabase = createClient();
+    const [favRes, tplRes] = await Promise.all([
+      supabase.from("doctor_favorite_medicines").select("*").eq("doctor_id", doctorId),
+      supabase.from("prescription_templates").select("*, prescription_template_items(*)").or(`doctor_id.eq.${doctorId},is_system_template.eq.true`),
+    ]);
+    setFavorites(
+      (favRes.data ?? []).map((f) => ({
+        id: f.id,
+        item: { id: f.id, rxId: f.medicine_id, genericName: f.generic_name, dosage: f.dosage, quantity: f.quantity, instruction: f.instruction ?? "" },
+      })),
+    );
+    setTemplates((tplRes.data ?? []).map(toTemplate));
+  }
+
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase.from("medicines").select("*").order("generic_name");
+      if (data) setMedicines(data.map((m) => ({ id: m.medicine_id, genericName: m.generic_name })));
+      await reloadFavoritesAndTemplates();
+    }
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doctorId]);
 
   const effectiveBookingId = group?.bookingId ?? bookingId ?? "";
-  const favorites = [...mockDoctorFavorites.filter((f) => f.doctorId === doctorId), ...extraFavorites];
-  const templates = [...mockPrescriptionTemplates, ...extraTemplates].filter((t) => t.doctorId === doctorId && !deletedTemplateIds.includes(t.id));
 
   function showToast(variant: ToastVariant, message: string) {
     setToast({ key: Date.now(), variant, message });
@@ -430,11 +472,22 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
     setItems((prev) => [...prev, { ...item, id: newId("rxi") }]);
   }
 
-  function handleNewRxAdd(item: Omit<PrescriptionLineItem, "id">, addToFavorites: boolean) {
+  async function handleNewRxAdd(item: Omit<PrescriptionLineItem, "id">, addToFavorites: boolean) {
     const wasDuplicate = isDuplicate(item.genericName, item.dosage);
     addLineItem(item);
     if (addToFavorites && !wasDuplicate) {
-      setExtraFavorites((prev) => [...prev, { id: newId("fav"), item: { ...item, id: newId("favi") } }]);
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("doctor_favorite_medicines")
+        .insert({ doctor_id: doctorId, medicine_id: item.rxId, generic_name: item.genericName, dosage: item.dosage, quantity: item.quantity, instruction: item.instruction || null })
+        .select()
+        .single();
+      if (data) {
+        setFavorites((prev) => [
+          ...prev,
+          { id: data.id, item: { id: data.id, rxId: data.medicine_id, genericName: data.generic_name, dosage: data.dosage, quantity: data.quantity, instruction: data.instruction ?? "" } },
+        ]);
+      }
     }
   }
 
@@ -446,7 +499,7 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
     });
   }
 
-  function handleSave() {
+  async function handleSave() {
     if (items.length === 0) {
       showToast("error", "Select Prescriptions to continue this process!");
       return;
@@ -456,26 +509,55 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
       return;
     }
 
-    // No backend in this build — writes go straight to the shared mock arrays
-    // (module-level, so they're visible on the very next page this session
-    // navigates to), the same way every other mock array is the single
-    // source of truth for its data. Replace-by-index rather than mutating the
-    // `group` prop object itself, which the React compiler disallows.
+    const supabase = createClient();
+    let groupId: string;
     if (mode === "edit" && group) {
-      const idx = mockPrescriptionGroups.findIndex((g) => g.id === group.id);
-      if (idx !== -1) mockPrescriptionGroups[idx] = { ...group, items };
+      groupId = group.id;
+      await supabase.from("prescription_groups").update({ updated_at: new Date().toISOString() }).eq("group_id", groupId);
+      await supabase.from("prescription_line_items").delete().eq("group_id", groupId);
     } else {
-      mockPrescriptionGroups.push({
-        id: newId("rxg"),
-        patientId,
-        doctorId,
-        bookingId: effectiveBookingId,
-        createdAt: new Date().toISOString().slice(0, 10),
-        items,
-      });
+      const { data, error } = await supabase
+        .from("prescription_groups")
+        .insert({ patient_id: patientId, doctor_id: doctorId, booking_id: effectiveBookingId })
+        .select()
+        .single();
+      if (error || !data) return;
+      groupId = data.group_id;
     }
+    await supabase.from("prescription_line_items").insert(
+      items.map((i) => ({
+        group_id: groupId,
+        medicine_id: i.rxId,
+        generic_name: i.genericName,
+        dosage: i.dosage,
+        quantity: i.quantity,
+        instruction: i.instruction || null,
+        is_controlled_substance: i.isControlledSubstance ?? false,
+      })),
+    );
+
+    // 8d: "Add to Template" writes prescription_templates + its items
+    // alongside the group/line-items write — a separate, additional insert,
+    // not a substitute for the Templates tab's own Add/Edit modal.
     if (isAddToTemplate) {
-      mockPrescriptionTemplates.push({ id: newId("tpl"), doctorId, title: templateTitle, items });
+      const { data: tplData } = await supabase
+        .from("prescription_templates")
+        .insert({ doctor_id: doctorId, title: templateTitle.trim() })
+        .select()
+        .single();
+      if (tplData) {
+        await supabase.from("prescription_template_items").insert(
+          items.map((i) => ({
+            template_id: tplData.template_id,
+            medicine_id: i.rxId,
+            generic_name: i.genericName,
+            dosage: i.dosage,
+            quantity: i.quantity,
+            instruction: i.instruction || null,
+            is_controlled_substance: i.isControlledSubstance ?? false,
+          })),
+        );
+      }
     }
 
     if (embedded) {
@@ -533,7 +615,7 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
 
         <Card>
           <Tabs tabs={RX_TABS} activeId={rxTab} onChange={setRxTab} className="mb-md" />
-          {rxTab === "new" && <NewRxTab medicines={mockMedicines} onAdd={handleNewRxAdd} />}
+          {rxTab === "new" && <NewRxTab medicines={medicines} onAdd={handleNewRxAdd} />}
           {rxTab === "favorites" && <FavoritesTab favorites={favorites} onAdd={addLineItem} />}
           {rxTab === "templates" && (
             <TemplatesTab
@@ -565,18 +647,42 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
       <TemplateModal
         isOpen={templateModalOpen}
         template={editingTemplate}
+        medicines={medicines}
+        favorites={favorites}
         onClose={() => setTemplateModalOpen(false)}
-        onSave={(title, tplItems) => {
+        onSave={async (title, tplItems) => {
+          const supabase = createClient();
           if (editingTemplate) {
-            const seedIdx = mockPrescriptionTemplates.findIndex((t) => t.id === editingTemplate.id);
-            if (seedIdx !== -1) {
-              mockPrescriptionTemplates[seedIdx] = { ...editingTemplate, title, items: tplItems };
-            } else {
-              setExtraTemplates((prev) => prev.map((t) => (t.id === editingTemplate.id ? { ...t, title, items: tplItems } : t)));
-            }
+            await supabase.from("prescription_templates").update({ title }).eq("template_id", editingTemplate.id);
+            await supabase.from("prescription_template_items").delete().eq("template_id", editingTemplate.id);
+            await supabase.from("prescription_template_items").insert(
+              tplItems.map((i) => ({
+                template_id: editingTemplate.id,
+                medicine_id: i.rxId,
+                generic_name: i.genericName,
+                dosage: i.dosage,
+                quantity: i.quantity,
+                instruction: i.instruction || null,
+                is_controlled_substance: i.isControlledSubstance ?? false,
+              })),
+            );
           } else {
-            setExtraTemplates((prev) => [...prev, { id: newId("tpl"), doctorId, title, items: tplItems }]);
+            const { data: tplData } = await supabase.from("prescription_templates").insert({ doctor_id: doctorId, title }).select().single();
+            if (tplData) {
+              await supabase.from("prescription_template_items").insert(
+                tplItems.map((i) => ({
+                  template_id: tplData.template_id,
+                  medicine_id: i.rxId,
+                  generic_name: i.genericName,
+                  dosage: i.dosage,
+                  quantity: i.quantity,
+                  instruction: i.instruction || null,
+                  is_controlled_substance: i.isControlledSubstance ?? false,
+                })),
+              );
+            }
           }
+          await reloadFavoritesAndTemplates();
           setTemplateModalOpen(false);
         }}
       />
@@ -592,8 +698,10 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
             </Button>
             <Button
               variant="danger"
-              onClick={() => {
-                setDeletedTemplateIds((prev) => [...prev, templateDeleteTarget!.id]);
+              onClick={async () => {
+                const supabase = createClient();
+                await supabase.from("prescription_templates").delete().eq("template_id", templateDeleteTarget!.id);
+                setTemplates((prev) => prev.filter((t) => t.id !== templateDeleteTarget!.id));
                 setTemplateDeleteTarget(null);
               }}
             >

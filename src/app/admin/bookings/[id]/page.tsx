@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
@@ -8,64 +8,157 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { BookingTimeline } from "@/components/ui/BookingTimeline";
-import { mockBookings, mockPatientSummaries, mockDoctors } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
 
 const TIMELINE = ["Pending", "ProofSubmitted", "Confirmed", "Completed"];
 
+interface BookingView {
+  id: string;
+  patientId: string;
+  patientName: string;
+  patientCode: string;
+  patientContact: string;
+  patientEmail: string;
+  doctorId: string;
+  doctorName: string;
+  doctorSpecialization: string;
+  serviceNames: string[];
+  appointmentDate: string;
+  status: string;
+  paymentMode: string;
+  amountDue: number;
+  paymentStatus: string;
+  orNumber: string | null;
+}
+
+function newOrNumber(bookingId: string) {
+  return `OR-${bookingId.slice(0, 8).toUpperCase()}`;
+}
+
 // Stitch booking_detail_states_admin — 6 states driven by booking/payment
 // status, per React-Conversion-Guide.md §4. The most complex single screen
-// in the app per Stitch-04's own goal statement.
+// in the app per Stitch-04's own goal statement. `bookings` and `payments`
+// are two separate real tables (Database-Schema-Design.md §D — payment
+// state deliberately never lives on `bookings`), so writes are split into
+// updateBooking()/updatePayment() instead of the old single update() helper.
 export default function AdminBookingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const [bookings, setBookings] = useState(mockBookings);
-  const booking = bookings.find((b) => b.id === id);
+  const [booking, setBooking] = useState<BookingView | null | undefined>(undefined);
   const [reasonModal, setReasonModal] = useState<"confirm" | "reject" | "cancel" | null>(null);
   const [waiveOpen, setWaiveOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
-  // Shared across the Reject/Cancel/Waive/Refund modals — only one is ever
-  // open at a time, and each clears it on close so text never leaks between
-  // modal types.
   const [reasonText, setReasonText] = useState("");
   const [refundAmount, setRefundAmount] = useState("");
 
-  if (!booking) notFound();
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [bookingRes, servicesRes, paymentRes] = await Promise.all([
+        supabase.from("bookings").select("*, patients(first_name, last_name, patient_code, contact_number, email), doctors(specialization, staff_accounts(full_name))").eq("booking_id", id).single(),
+        supabase.from("booking_services").select("services(name)").eq("booking_id", id),
+        supabase.from("payments").select("*").eq("booking_id", id).single(),
+      ]);
+      if (!bookingRes.data) {
+        setBooking(null);
+        return;
+      }
+      const b = bookingRes.data;
+      const patient = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+      const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
+      const doctorStaff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+      const payment = paymentRes.data;
+      setBooking({
+        id: b.booking_id,
+        patientId: b.patient_id,
+        patientName: patient ? `${patient.first_name} ${patient.last_name}` : "",
+        patientCode: patient?.patient_code ?? "",
+        patientContact: patient?.contact_number ?? "",
+        patientEmail: patient?.email ?? "",
+        doctorId: b.doctor_id,
+        doctorName: doctorStaff?.full_name ?? "",
+        doctorSpecialization: doctor?.specialization ?? "",
+        serviceNames: (servicesRes.data ?? []).map((s) => {
+          const service = Array.isArray(s.services) ? s.services[0] : s.services;
+          return service?.name ?? "";
+        }),
+        appointmentDate: b.appointment_date,
+        status: b.status,
+        paymentMode: b.payment_mode,
+        amountDue: Number(b.amount_due),
+        paymentStatus: payment?.status ?? "Unpaid",
+        orNumber: payment?.or_number ?? null,
+      });
+    }
+    load();
+  }, [id]);
 
-  const patient = mockPatientSummaries.find((p) => p.id === booking.patientId);
-  const doctor = mockDoctors.find((d) => d.id === booking.doctorId);
+  if (booking === null) notFound();
+  if (booking === undefined) {
+    return (
+      <AppShell role="admin">
+        <p className="text-body-md text-on-surface-variant">Loading booking…</p>
+      </AppShell>
+    );
+  }
 
-  function update(patch: Partial<typeof booking>) {
-    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  async function updateBooking(patch: { status?: string; cancellationReason?: string }) {
+    const supabase = createClient();
+    await supabase
+      .from("bookings")
+      .update({ status: patch.status, cancellation_reason: patch.cancellationReason })
+      .eq("booking_id", id);
+    setBooking((prev) => (prev ? { ...prev, ...(patch.status && { status: patch.status }) } : prev));
+  }
+
+  async function updatePayment(patch: {
+    status: string;
+    waivedReason?: string;
+    refundReason?: string;
+    refundAmount?: number;
+    withOrNumber?: boolean;
+  }) {
+    const supabase = createClient();
+    const orNumber = patch.withOrNumber ? newOrNumber(id) : undefined;
+    await supabase
+      .from("payments")
+      .update({
+        status: patch.status,
+        waived_reason: patch.waivedReason,
+        waived_at: patch.waivedReason ? new Date().toISOString() : undefined,
+        refund_reason: patch.refundReason,
+        refund_amount: patch.refundAmount,
+        refunded_at: patch.refundReason ? new Date().toISOString() : undefined,
+        confirmed_at: patch.status === "Paid" ? new Date().toISOString() : undefined,
+        ...(orNumber && { or_number: orNumber }),
+      })
+      .eq("booking_id", id);
+    setBooking((prev) => (prev ? { ...prev, paymentStatus: patch.status, orNumber: orNumber ?? prev.orNumber } : prev));
   }
 
   const timelineIndex = TIMELINE.indexOf(booking.status);
-  const orNumber = `OR-${booking.id.toUpperCase()}`;
 
   return (
     <AppShell role="admin">
       <div className="mx-auto max-w-[40rem] space-y-lg">
         {/* Patient/Doctor/Appointment/Payment info cards — admin.md §3 */}
-        {patient && (
-          <Card>
-            <h2 className="mb-md text-headline-sm text-on-surface">Patient</h2>
-            <div className="grid grid-cols-2 gap-md text-body-md sm:grid-cols-3">
-              <InfoField label="Name" value={patient.fullName} />
-              <InfoField label="Code" value={patient.patientCode} />
-              <InfoField label="Contact" value={patient.contactNumber} />
-              <InfoField label="Email" value={patient.email} />
-            </div>
-          </Card>
-        )}
+        <Card>
+          <h2 className="mb-md text-headline-sm text-on-surface">Patient</h2>
+          <div className="grid grid-cols-2 gap-md text-body-md sm:grid-cols-3">
+            <InfoField label="Name" value={booking.patientName} />
+            <InfoField label="Code" value={booking.patientCode} />
+            <InfoField label="Contact" value={booking.patientContact} />
+            <InfoField label="Email" value={booking.patientEmail} />
+          </div>
+        </Card>
 
-        {doctor && (
-          <Card>
-            <h2 className="mb-md text-headline-sm text-on-surface">Doctor</h2>
-            <div className="grid grid-cols-2 gap-md text-body-md">
-              <InfoField label="Name" value={doctor.name} />
-              <InfoField label="Specialization" value={doctor.specialization} />
-            </div>
-          </Card>
-        )}
+        <Card>
+          <h2 className="mb-md text-headline-sm text-on-surface">Doctor</h2>
+          <div className="grid grid-cols-2 gap-md text-body-md">
+            <InfoField label="Name" value={booking.doctorName} />
+            <InfoField label="Specialization" value={booking.doctorSpecialization} />
+          </div>
+        </Card>
 
         <Card>
           <div className="mb-md flex items-start justify-between">
@@ -89,8 +182,8 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
           <div className="grid grid-cols-2 gap-md text-body-md sm:grid-cols-3">
             <InfoField label="Mode" value={booking.paymentMode === "PayAtClinic" ? "Pay at Clinic" : "Online"} />
             <InfoField label="Amount Due" value={`₱${booking.amountDue}`} />
-            {(booking.paymentStatus === "Paid" || booking.paymentStatus === "Waived") && (
-              <InfoField label="OR Number" value={orNumber} />
+            {(booking.paymentStatus === "Paid" || booking.paymentStatus === "Waived") && booking.orNumber && (
+              <InfoField label="OR Number" value={booking.orNumber} />
             )}
           </div>
         </Card>
@@ -98,21 +191,28 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
         <Card className="flex flex-wrap gap-md">
           {booking.status === "Pending" && (
             <>
-              <Button onClick={() => update({ status: "Confirmed" })}>Confirm Booking</Button>
+              <Button onClick={() => updateBooking({ status: "Confirmed" })}>Confirm Booking</Button>
               <Button variant="danger" onClick={() => setReasonModal("reject")}>Reject Booking</Button>
             </>
           )}
           {booking.status === "ProofSubmitted" && (
             <>
-              <Button onClick={() => update({ status: "Confirmed", paymentStatus: "Paid" })}>Confirm Payment</Button>
+              <Button
+                onClick={async () => {
+                  await updateBooking({ status: "Confirmed" });
+                  await updatePayment({ status: "Paid", withOrNumber: true });
+                }}
+              >
+                Confirm Payment
+              </Button>
               <Button variant="danger" onClick={() => setReasonModal("reject")}>Reject Proof</Button>
             </>
           )}
           {booking.status === "Confirmed" && (
             <>
-              <Button onClick={() => update({ status: "Completed" })}>Mark Complete</Button>
-              <Button variant="secondary" onClick={() => update({ status: "NoShow" })}>Mark No Show</Button>
-              <Button variant="secondary" onClick={() => update({ status: "Rescheduled" })}>Reschedule</Button>
+              <Button onClick={() => updateBooking({ status: "Completed" })}>Mark Complete</Button>
+              <Button variant="secondary" onClick={() => updateBooking({ status: "NoShow" })}>Mark No Show</Button>
+              <Button variant="secondary" onClick={() => updateBooking({ status: "Rescheduled" })}>Reschedule</Button>
               <Button variant="danger" onClick={() => setReasonModal("cancel")}>Cancel Booking</Button>
             </>
           )}
@@ -140,7 +240,7 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
             <Button
               variant="danger"
               disabled={!reasonText.trim()}
-              onClick={() => {
+              onClick={async () => {
                 // Patient.md's BookingStatus enum has no separate "Rejected" value,
                 // so Reject Booking/Reject Proof/Cancel Booking all terminate in
                 // "Cancelled" — the only terminal-negative status that exists.
@@ -148,7 +248,7 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
                 // guessing): should "Reject Proof" instead revert the booking to
                 // "Pending" so the patient can resubmit, rather than cancelling
                 // outright? Left as Cancelled until that's confirmed.
-                update({ status: "Cancelled", cancellationReason: reasonText });
+                await updateBooking({ status: "Cancelled", cancellationReason: reasonText });
                 setReasonModal(null);
                 setReasonText("");
               }}
@@ -176,8 +276,8 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
             <Button variant="secondary" onClick={() => { setWaiveOpen(false); setReasonText(""); }}>Cancel</Button>
             <Button
               disabled={!reasonText.trim()}
-              onClick={() => {
-                update({ paymentStatus: "Waived", waivedReason: reasonText });
+              onClick={async () => {
+                await updatePayment({ status: "Waived", waivedReason: reasonText, withOrNumber: true });
                 setWaiveOpen(false);
                 setReasonText("");
               }}
@@ -206,8 +306,8 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
             <Button
               variant="danger"
               disabled={!reasonText.trim() || !refundAmount.trim()}
-              onClick={() => {
-                update({ paymentStatus: "Refunded", refundReason: reasonText, refundAmount: Number(refundAmount) || 0 });
+              onClick={async () => {
+                await updatePayment({ status: "Refunded", refundReason: reasonText, refundAmount: Number(refundAmount) || 0 });
                 setRefundOpen(false);
                 setReasonText("");
                 setRefundAmount("");
@@ -237,10 +337,10 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
 
       <Modal isOpen={receiptOpen} onClose={() => setReceiptOpen(false)} title="Receipt" footer={<Button onClick={() => setReceiptOpen(false)}>Close</Button>}>
         <div className="space-y-sm text-body-md">
-          <p className="text-center text-headline-sm text-on-surface">OR #{orNumber}</p>
+          <p className="text-center text-headline-sm text-on-surface">{booking.orNumber ?? "—"}</p>
           <div className="border-t border-outline-variant pt-sm">
-            <InfoField label="Patient" value={patient?.fullName ?? "—"} />
-            <InfoField label="Doctor" value={doctor?.name ?? "—"} />
+            <InfoField label="Patient" value={booking.patientName} />
+            <InfoField label="Doctor" value={booking.doctorName} />
             <InfoField label="Services" value={booking.serviceNames.join(", ")} />
             <InfoField label="Date" value={booking.appointmentDate} />
             <InfoField label="Amount" value={`₱${booking.amountDue}`} />

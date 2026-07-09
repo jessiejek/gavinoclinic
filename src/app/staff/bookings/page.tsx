@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AppShell } from "@/components/shell/AppShell";
@@ -9,18 +9,85 @@ import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { DatePicker } from "@/components/ui/DatePicker";
-import { mockBookings, mockDoctors } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
 
-// Stitch bookings_list (staff).
+interface BookingRow {
+  id: string;
+  patientName: string;
+  doctorId: string;
+  doctorName: string;
+  serviceNames: string[];
+  appointmentDate: string;
+  slotStartTime: string;
+  queueNumber: string | null;
+  status: string;
+  paymentStatus: string;
+}
+
+interface DoctorOption {
+  id: string;
+  name: string;
+}
+
+// Stitch bookings_list (staff). Retiring mockBookings per
+// Implementation-Phases/06-booking-flow.md.
 export default function StaffBookingsPage() {
   const router = useRouter();
+  const [bookings, setBookings] = useState<BookingRow[]>([]);
+  const [doctors, setDoctors] = useState<DoctorOption[]>([]);
   const [doctorFilter, setDoctorFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  // Staff.md §2: "Date (default today)" — was a decorative input with no
-  // filtering logic at all.
-  const [dateFilter, setDateFilter] = useState("2026-07-06");
+  // Staff.md §2: "Date (default today)" — now the real current date, not the
+  // fixed mock date this defaulted to before.
+  const [dateFilter, setDateFilter] = useState(() => new Date().toISOString().slice(0, 10));
 
-  const rows = mockBookings.filter((b) => {
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [bookingsRes, servicesRes, doctorsRes, paymentsRes] = await Promise.all([
+        supabase.from("bookings").select("*, patients(first_name, last_name), doctors(staff_accounts(full_name))").order("appointment_date", { ascending: false }),
+        supabase.from("booking_services").select("booking_id, services(name)"),
+        supabase.from("doctors").select("doctor_id, staff_accounts(full_name)"),
+        supabase.from("payments").select("booking_id, status"),
+      ]);
+      const paymentByBooking = new Map((paymentsRes.data ?? []).map((p) => [p.booking_id, p.status]));
+      const servicesByBooking = new Map<string, string[]>();
+      for (const row of servicesRes.data ?? []) {
+        const service = Array.isArray(row.services) ? row.services[0] : row.services;
+        const list = servicesByBooking.get(row.booking_id) ?? [];
+        list.push(service?.name ?? "");
+        servicesByBooking.set(row.booking_id, list);
+      }
+      setBookings(
+        (bookingsRes.data ?? []).map((b) => {
+          const patient = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+          const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
+          const doctorStaff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+          return {
+            id: b.booking_id,
+            patientName: patient ? `${patient.first_name} ${patient.last_name}` : "",
+            doctorId: b.doctor_id,
+            doctorName: doctorStaff?.full_name ?? "",
+            serviceNames: servicesByBooking.get(b.booking_id) ?? [],
+            appointmentDate: b.appointment_date,
+            slotStartTime: b.slot_start_time.slice(0, 5),
+            queueNumber: b.queue_number,
+            status: b.status,
+            paymentStatus: paymentByBooking.get(b.booking_id) ?? "Unpaid",
+          };
+        }),
+      );
+      setDoctors(
+        (doctorsRes.data ?? []).map((d) => {
+          const staff = Array.isArray(d.staff_accounts) ? d.staff_accounts[0] : d.staff_accounts;
+          return { id: d.doctor_id, name: staff?.full_name ?? "" };
+        }),
+      );
+    }
+    load();
+  }, []);
+
+  const rows = bookings.filter((b) => {
     if (doctorFilter !== "all" && b.doctorId !== doctorFilter) return false;
     if (statusFilter !== "all" && b.status !== statusFilter) return false;
     if (dateFilter && b.appointmentDate !== dateFilter) return false;
@@ -41,7 +108,7 @@ export default function StaffBookingsPage() {
           <div className="grid grid-cols-1 gap-md sm:grid-cols-3">
             <select value={doctorFilter} onChange={(e) => setDoctorFilter(e.target.value)} className="rounded-lg border border-outline-variant px-md py-sm">
               <option value="all">All Doctors</option>
-              {mockDoctors.map((d) => (
+              {doctors.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
                 </option>

@@ -1,19 +1,75 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
-import { mockConsultations } from "@/data/mock";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
 
-// Stitch screen_18_medical_records.
+interface MedicalRecordEntry {
+  id: string;
+  appointmentDate: string;
+  doctorName: string;
+  chiefComplaint: string;
+  subjective: string;
+  objective: string;
+  assessment: string;
+  plan: string;
+  primaryDiagnosis: string;
+  followUpDate?: string;
+  followUpInstructions?: string;
+}
+
+// Stitch screen_18_medical_records. Previously read every patient's
+// consultations from mockConsultations with no patientId filter at all —
+// fixed as part of the real-data wiring in Implementation-Phases/
+// 07-consultations-vitals.md.
 export default function MedicalRecordsPage() {
+  const { session } = useSession();
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [records, setRecords] = useState<MedicalRecordEntry[]>([]);
 
-  const filtered = mockConsultations.filter((c) =>
+  useEffect(() => {
+    if (!session?.patientId) return;
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("consultations")
+        .select("*, bookings(appointment_date), doctors(staff_accounts(full_name)), consultation_diagnoses(custom_description, type), follow_ups(follow_up_date, instructions)")
+        .eq("patient_id", session!.patientId);
+      const mapped: MedicalRecordEntry[] = (data ?? []).map((c) => {
+        const b = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
+        const doctor = Array.isArray(c.doctors) ? c.doctors[0] : c.doctors;
+        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const diagnoses = c.consultation_diagnoses ?? [];
+        const primary = diagnoses.find((d: { type: string }) => d.type === "Primary") ?? diagnoses[0];
+        const followUp = Array.isArray(c.follow_ups) ? c.follow_ups[0] : c.follow_ups;
+        return {
+          id: c.consultation_id,
+          appointmentDate: b?.appointment_date ?? "",
+          doctorName: staff?.full_name ?? "",
+          chiefComplaint: c.chief_complaint ?? "",
+          subjective: c.subjective ?? "",
+          objective: c.objective ?? "",
+          assessment: c.assessment ?? "",
+          plan: c.plan ?? "",
+          primaryDiagnosis: primary?.custom_description ?? "",
+          followUpDate: followUp?.follow_up_date ?? undefined,
+          followUpInstructions: followUp?.instructions ?? undefined,
+        };
+      });
+      mapped.sort((a, b) => b.appointmentDate.localeCompare(a.appointmentDate));
+      setRecords(mapped);
+    }
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.patientId]);
+
+  const filtered = records.filter((c) =>
     `${c.doctorName} ${c.chiefComplaint} ${c.assessment}`.toLowerCase().includes(search.toLowerCase()),
   );
 
@@ -46,7 +102,7 @@ export default function MedicalRecordsPage() {
                   >
                     <div>
                       <p className="text-headline-sm text-on-surface">{c.appointmentDate} — {c.doctorName}</p>
-                      <p className="text-label-md text-on-surface-variant">{c.diagnoses[0]?.description}</p>
+                      <p className="text-label-md text-on-surface-variant">{c.primaryDiagnosis}</p>
                     </div>
                     <Icon name={isOpen ? "expand_less" : "expand_more"} className="text-on-surface-variant" />
                   </button>

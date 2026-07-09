@@ -1,12 +1,54 @@
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { DoctorForm } from "@/components/admin/DoctorForm";
-import { mockDoctors } from "@/data/mock";
+import { createClient } from "@/lib/supabase/server";
+import { indexToDayName } from "@/lib/days";
+import type { Doctor } from "@/data/types";
 
 export default async function EditDoctorPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const doctor = mockDoctors.find((d) => d.id === id);
-  if (!doctor) notFound();
+  const supabase = await createClient();
+
+  const [doctorRes, servicesRes, scheduleRes] = await Promise.all([
+    supabase.from("doctors").select("*, staff_accounts(full_name, email, status)").eq("doctor_id", id).single(),
+    supabase.from("doctor_services").select("service_id, duration_minutes, services(name, category, price)").eq("doctor_id", id),
+    supabase.from("doctor_schedules").select("*").eq("doctor_id", id).order("day_of_week"),
+  ]);
+  if (!doctorRes.data) notFound();
+  const d = doctorRes.data;
+
+  const doctor: Doctor = {
+    id: d.doctor_id,
+    name: d.staff_accounts?.full_name ?? "",
+    specialization: d.specialization,
+    consultationFee: Number(d.consultation_fee),
+    bio: d.bio ?? "",
+    rating: 0,
+    reviewCount: 0,
+    dayStatus: "Available",
+    services: (servicesRes.data ?? []).map((s) => {
+      const service = Array.isArray(s.services) ? s.services[0] : s.services;
+      return {
+        id: s.service_id,
+        name: service?.name ?? "",
+        category: service?.category ?? "Consultation",
+        price: Number(service?.price ?? 0),
+        durationMinutes: s.duration_minutes,
+      };
+    }),
+    schedule: (scheduleRes.data ?? []).map((s) => ({
+      day: indexToDayName(s.day_of_week),
+      isActive: s.is_active,
+      startTime: s.start_time.slice(0, 5),
+      endTime: s.end_time.slice(0, 5),
+    })),
+    licenseNumber: d.license_number ?? undefined,
+    ptrNumber: d.ptr_number ?? undefined,
+    s2Number: d.s2_number ?? undefined,
+    email: d.staff_accounts?.email ?? "",
+    status: (d.staff_accounts?.status as Doctor["status"]) ?? "Active",
+    slotDurationMinutes: d.slot_duration_minutes,
+  };
 
   return (
     <AppShell role="admin">

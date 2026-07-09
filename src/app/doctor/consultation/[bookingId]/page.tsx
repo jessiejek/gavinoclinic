@@ -14,11 +14,32 @@ import { VitalsEditor } from "@/components/doctor/VitalsEditor";
 import { PrescriptionForm } from "@/components/doctor/PrescriptionForm";
 import { SoapFieldToolbar } from "@/components/doctor/SoapFieldToolbar";
 import { cn } from "@/lib/cn";
-import { mockBookings, mockConsultations, mockVitalFieldTemplates, mockVitalReadings, mockPrescriptionGroups, mockSoapTemplates } from "@/data/mock";
-import type { Consultation, Diagnosis, SoapTemplate } from "@/data/types";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
+import { mockVitalFieldTemplates } from "@/data/mock";
+import type { Consultation, Diagnosis, SoapTemplate, PrescriptionGroup } from "@/data/types";
+import type { Database } from "@/data/supabase-types";
 
-function newSoapId(prefix: string) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+type DbLineItem = Database["public"]["Tables"]["prescription_line_items"]["Row"];
+
+interface ConsultationBooking {
+  id: string;
+  patientId: string;
+  doctorId: string;
+  doctorName: string;
+  appointmentDate: string;
+  serviceNames: string[];
+  totalFee: number;
+}
+
+interface PatientHistoryEntry {
+  id: string;
+  appointmentDate: string;
+  chiefComplaint: string;
+}
+
+function toDiagnosisType(d: Diagnosis) {
+  return d.type as "Primary" | "Secondary" | "Differential" | "Comorbidity";
 }
 
 const SECTIONS = [
@@ -92,22 +113,20 @@ function toVaxDraft(items: Consultation["vaccinationsAdministered"]): Vaccinatio
 function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { session } = useSession();
   const initialMode = (searchParams.get("mode") as "complete" | "view" | "amend") ?? "complete";
 
-  const booking = mockBookings.find((b) => b.id === bookingId);
-  const consultation = mockConsultations.find((c) => c.bookingId === bookingId);
+  const [loaded, setLoaded] = useState(false);
+  const [booking, setBooking] = useState<ConsultationBooking | null>(null);
+  const [consultationId, setConsultationId] = useState<string | null>(null);
   // Doctor.md §4: "View Last Visit SOAP" quick reference — the most recent
-  // PRIOR consultation for this SAME patient. Previously this only excluded
-  // the current bookingId and didn't check patientId at all, so it could
-  // surface a different patient's record as if it were this patient's history.
-  const lastVisitSoap = booking
-    ? mockConsultations
-        .filter((c) => c.bookingId !== bookingId && c.patientId === booking.patientId)
-        .sort((a, b) => b.appointmentDate.localeCompare(a.appointmentDate))[0]
-    : undefined;
-  const lastVisitVitalReadings = lastVisitSoap
-    ? mockVitalReadings.filter((r) => r.bookingId === lastVisitSoap.bookingId)
-    : [];
+  // PRIOR consultation for this SAME patient (excludes this bookingId,
+  // matched on patientId so a different patient's record can never surface).
+  const [lastVisitSoap, setLastVisitSoap] = useState<Consultation | undefined>(undefined);
+  const [lastVisitVitalReadings, setLastVisitVitalReadings] = useState<{ templateId: string; value: string }[]>([]);
+  const [patientHistory, setPatientHistory] = useState<PatientHistoryEntry[]>([]);
+  const [vitalTemplates, setVitalTemplates] = useState(mockVitalFieldTemplates);
+  const [vitalReadings, setVitalReadings] = useState<{ templateId: string; value: string }[]>([]);
 
   const [mode, setMode] = useState(initialMode);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -132,28 +151,26 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   const [progressMinimized, setProgressMinimized] = useState(false);
 
   // Doctor.md view-mode "History" button opens an audit-log drawer of
-  // amendments — was a permanently-empty const, so the feature could never
-  // actually be demonstrated. Now a real log, appended to on every amend save.
+  // amendments — reads from the real audit_logs table (entity_type
+  // 'Consultation'), appended to on every amend save.
   const [amendmentHistory, setAmendmentHistory] = useState<{ timestamp: string; author: string; section: string }[]>([]);
 
   // "Same ConsultationSummaryComponent" (Doctor.md §4) means view mode must
   // read the full recorded consultation, not just SOAP+diagnoses — this is
   // the record view mode displays, updated in place when amend mode saves.
-  const [savedConsultation, setSavedConsultation] = useState<Consultation | undefined>(consultation);
+  const [savedConsultation, setSavedConsultation] = useState<Consultation | undefined>(undefined);
 
   // Section 1: SOAP
-  const [chiefComplaint, setChiefComplaint] = useState(consultation?.chiefComplaint ?? "");
-  const [subjective, setSubjective] = useState(consultation?.subjective ?? "");
-  const [objective, setObjective] = useState(consultation?.objective ?? "");
-  const [assessment, setAssessment] = useState(consultation?.assessment ?? "");
-  const [plan, setPlan] = useState(consultation?.plan ?? "");
+  const [chiefComplaint, setChiefComplaint] = useState("");
+  const [subjective, setSubjective] = useState("");
+  const [objective, setObjective] = useState("");
+  const [assessment, setAssessment] = useState("");
+  const [plan, setPlan] = useState("");
 
   // SOAP templates — fills all 5 fields at once, the same speed tooling as
   // Prescriptions' Templates tab, added after a UX review flagged retyping
   // common encounter types by hand as real, recurring friction.
-  const [soapTemplates, setSoapTemplates] = useState<SoapTemplate[]>(() =>
-    mockSoapTemplates.filter((t) => t.doctorId === booking?.doctorId),
-  );
+  const [soapTemplates, setSoapTemplates] = useState<SoapTemplate[]>([]);
   const [pendingTemplate, setPendingTemplate] = useState<SoapTemplate | null>(null);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [newTemplateTitle, setNewTemplateTitle] = useState("");
@@ -176,20 +193,36 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     }
   }
 
-  function saveAsTemplate() {
+  async function saveAsTemplate() {
     if (!newTemplateTitle.trim() || !booking) return;
-    const template: SoapTemplate = {
-      id: newSoapId("st"),
-      doctorId: booking.doctorId,
-      title: newTemplateTitle.trim(),
-      chiefComplaint,
-      subjective,
-      objective,
-      assessment,
-      plan,
-    };
-    mockSoapTemplates.push(template);
-    setSoapTemplates((prev) => [...prev, template]);
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("soap_templates")
+      .insert({
+        doctor_id: booking.doctorId,
+        title: newTemplateTitle.trim(),
+        chief_complaint: chiefComplaint || null,
+        subjective: subjective || null,
+        objective: objective || null,
+        assessment: assessment || null,
+        plan: plan || null,
+      })
+      .select()
+      .single();
+    if (data) {
+      const template: SoapTemplate = {
+        id: data.id,
+        doctorId: data.doctor_id,
+        title: data.title,
+        isSystemTemplate: data.is_system_template,
+        chiefComplaint: data.chief_complaint ?? undefined,
+        subjective: data.subjective ?? undefined,
+        objective: data.objective ?? undefined,
+        assessment: data.assessment ?? undefined,
+        plan: data.plan ?? undefined,
+      };
+      setSoapTemplates((prev) => [...prev, template]);
+    }
     setNewTemplateTitle("");
     setSaveTemplateOpen(false);
   }
@@ -197,15 +230,21 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   // Section 2: Vital Signs — rebuilt per clinic-vitals-fe.md. Vitals are no
   // longer local form state; they live in PatientVitalReading rows (keyed by
   // this bookingId) edited on the standalone Vitals Details page. This
-  // section just reads that data for the read-only summary + progress gate.
-  const defaultVitalTemplates = mockVitalFieldTemplates.filter((t) => t.isDefault);
-  const vitalReadings = mockVitalReadings.filter((r) => r.bookingId === bookingId);
+  // section just reads that data for the read-only summary + progress gate —
+  // read from the real patient_vital_readings rows (Implementation-Phases/
+  // 07-consultations-vitals.md Verification), refreshed after VitalsEditor saves.
+  const defaultVitalTemplates = vitalTemplates.filter((t) => t.isDefault);
   const filledVitals: Record<string, string> = Object.fromEntries(
     defaultVitalTemplates.map((t) => [t.formKey, vitalReadings.find((r) => r.templateId === t.id)?.value ?? ""]),
   );
+  async function reloadVitalReadings() {
+    const supabase = createClient();
+    const { data } = await supabase.from("patient_vital_readings").select("template_id, value").eq("booking_id", bookingId);
+    setVitalReadings((data ?? []).map((r) => ({ templateId: r.template_id, value: r.value })));
+  }
 
   // Section 3: Diagnosis
-  const [diagnoses, setDiagnoses] = useState<Diagnosis[]>(consultation?.diagnoses ?? []);
+  const [diagnoses, setDiagnoses] = useState<Diagnosis[]>([]);
   const [newDiagnosisText, setNewDiagnosisText] = useState("");
 
   function addDiagnosis() {
@@ -227,11 +266,14 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
 
   // Section 4: Prescription — rebuilt per clinic-prescriptions-fe.md. No more
   // local draft state; prescriptions live in PrescriptionGroup (keyed by
-  // bookingId), edited on the standalone Prescription Builder page.
-  const prescriptionGroup = mockPrescriptionGroups.find((g) => g.bookingId === bookingId);
+  // bookingId), edited on the standalone Prescription Builder page. Real
+  // fetch lives in the main load effect below (Phase 8).
+  const [prescriptionGroup, setPrescriptionGroup] = useState<PrescriptionGroup | undefined>(undefined);
 
-  // Section 5: Lab Orders — seeded from the existing record
-  const [labOrders, setLabOrders] = useState<LabOrderDraft[]>(toLabDraft(consultation?.labOrders));
+  // Section 5: Lab Orders — seeded from the existing record. Lab orders have
+  // no real table yet (Implementation-Phases/09-lab-orders-vaccinations-documents.md),
+  // so this stays local-only, same as before this phase's real-data wiring.
+  const [labOrders, setLabOrders] = useState<LabOrderDraft[]>([]);
   const [newLab, setNewLab] = useState<LabOrderDraft>(BLANK_LAB);
 
   function addLabOrder() {
@@ -244,8 +286,9 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   }
 
   // Section 6: Vaccinations — seeded from the existing record (staged
-  // "pending" until Complete Consultation, per Doctor.md §4)
-  const [vaccinations, setVaccinations] = useState<VaccinationDraft[]>(toVaxDraft(consultation?.vaccinationsAdministered));
+  // "pending" until Complete Consultation, per Doctor.md §4). Also local-only
+  // for the same reason as Lab Orders above — real table is Phase 9's job.
+  const [vaccinations, setVaccinations] = useState<VaccinationDraft[]>([]);
   const [newVax, setNewVax] = useState<VaccinationDraft>(BLANK_VAX);
 
   function addVaccination() {
@@ -257,22 +300,209 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     setVaccinations((prev) => prev.filter((_, i) => i !== index));
   }
 
-  // Section 7: Follow-up — seeded from the existing record
-  const [followUpDate, setFollowUpDate] = useState(consultation?.followUpDate ?? "");
-  const [followUpReason, setFollowUpReason] = useState(consultation?.followUpReason ?? "");
-  const [followUpInstructions, setFollowUpInstructions] = useState(consultation?.followUpInstructions ?? "");
-  const [followUpReminder, setFollowUpReminder] = useState(consultation?.followUpReminder ?? true);
+  // Section 7: Follow-up — seeded from the existing record. follow_ups is a
+  // real table (1:1 with consultations), wired for real in this phase.
+  const [followUpDate, setFollowUpDate] = useState("");
+  const [followUpReason, setFollowUpReason] = useState("");
+  const [followUpInstructions, setFollowUpInstructions] = useState("");
+  const [followUpReminder, setFollowUpReminder] = useState(true);
 
   // Section 8: Professional Fee Decision — seeded from the existing record.
   // Optional for completion (see REQUIRED_SECTIONS above); the tabs' own
   // sub-fields (amount / waive reason) are what's "required" once a tab is chosen.
-  const [pfDecision, setPfDecision] = useState<"charge" | "waive" | null>(
-    consultation?.feeDecision ? (consultation.feeDecision.type === "Charge" ? "charge" : "waive") : null,
-  );
-  const [pfAmount, setPfAmount] = useState(String(consultation?.feeDecision?.amount ?? booking?.totalFee ?? ""));
-  const [pfWaiveReason, setPfWaiveReason] = useState(consultation?.feeDecision?.waiveReason ?? "");
+  // No real table backs this yet, so it stays local-only like Lab Orders/Vaccinations.
+  const [pfDecision, setPfDecision] = useState<"charge" | "waive" | null>(null);
+  const [pfAmount, setPfAmount] = useState("");
+  const [pfWaiveReason, setPfWaiveReason] = useState("");
 
-  if (!booking) notFound();
+  // Single load effect: real booking (joined), consultation + diagnoses +
+  // follow_up, last-visit SOAP + its vitals, this booking's own vital
+  // readings (for the completion gate), soap_templates, and patient history.
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      const supabase = createClient();
+      const { data: bookingRow } = await supabase
+        .from("bookings")
+        .select("booking_id, patient_id, doctor_id, appointment_date, total_fee, doctors(staff_accounts(full_name)), booking_services(services(name))")
+        .eq("booking_id", bookingId)
+        .maybeSingle();
+      if (cancelled) return;
+      if (!bookingRow) {
+        setLoaded(true);
+        return;
+      }
+      const doctorRel = Array.isArray(bookingRow.doctors) ? bookingRow.doctors[0] : bookingRow.doctors;
+      const staffRel = doctorRel ? (Array.isArray(doctorRel.staff_accounts) ? doctorRel.staff_accounts[0] : doctorRel.staff_accounts) : undefined;
+      const serviceNames = (bookingRow.booking_services ?? []).map((bs) => {
+        const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
+        return svc?.name ?? "";
+      });
+      const realBooking: ConsultationBooking = {
+        id: bookingRow.booking_id,
+        patientId: bookingRow.patient_id,
+        doctorId: bookingRow.doctor_id,
+        doctorName: staffRel?.full_name ?? "",
+        appointmentDate: bookingRow.appointment_date,
+        serviceNames,
+        totalFee: Number(bookingRow.total_fee),
+      };
+
+      const [consultRes, templatesRes, vitalsRes, soapTemplatesRes, patientConsultsRes, rxRes] = await Promise.all([
+        supabase.from("consultations").select("*").eq("booking_id", bookingId).maybeSingle(),
+        supabase.from("vital_field_templates").select("*").order("description"),
+        supabase.from("patient_vital_readings").select("template_id, value").eq("booking_id", bookingId),
+        supabase.from("soap_templates").select("*").or(`doctor_id.eq.${realBooking.doctorId},is_system_template.eq.true`),
+        supabase
+          .from("consultations")
+          .select("consultation_id, booking_id, chief_complaint, status, bookings(appointment_date)")
+          .eq("patient_id", realBooking.patientId)
+          .neq("booking_id", bookingId),
+        supabase.from("prescription_groups").select("*, prescription_line_items(*)").eq("booking_id", bookingId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      ]);
+      if (cancelled) return;
+
+      if (rxRes.data) {
+        const g = rxRes.data;
+        setPrescriptionGroup({
+          id: g.group_id,
+          patientId: g.patient_id,
+          doctorId: g.doctor_id,
+          bookingId: g.booking_id,
+          createdAt: g.created_at.slice(0, 10),
+          items: (g.prescription_line_items ?? []).map((i: DbLineItem) => ({
+            id: i.id,
+            rxId: i.medicine_id,
+            genericName: i.generic_name,
+            dosage: i.dosage,
+            quantity: i.quantity,
+            instruction: i.instruction ?? "",
+            isControlledSubstance: i.is_controlled_substance,
+          })),
+        });
+      }
+
+      if (templatesRes.data) {
+        setVitalTemplates(
+          templatesRes.data.map((t) => ({ id: t.template_id, description: t.description, formKey: t.form_key, unit: t.unit, icon: t.icon, isDefault: t.is_default })),
+        );
+      }
+      setVitalReadings((vitalsRes.data ?? []).map((r) => ({ templateId: r.template_id, value: r.value })));
+      setSoapTemplates(
+        (soapTemplatesRes.data ?? []).map((t) => ({
+          id: t.id,
+          doctorId: t.doctor_id,
+          title: t.title,
+          isSystemTemplate: t.is_system_template,
+          chiefComplaint: t.chief_complaint ?? undefined,
+          subjective: t.subjective ?? undefined,
+          objective: t.objective ?? undefined,
+          assessment: t.assessment ?? undefined,
+          plan: t.plan ?? undefined,
+        })),
+      );
+
+      const patientConsults = (patientConsultsRes.data ?? [])
+        .map((c) => {
+          const b = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
+          return { consultationId: c.consultation_id, bookingId: c.booking_id, chiefComplaint: c.chief_complaint ?? "", appointmentDate: b?.appointment_date ?? "" };
+        })
+        .filter((c) => c.appointmentDate)
+        .sort((a, b) => b.appointmentDate.localeCompare(a.appointmentDate));
+      setPatientHistory(patientConsults.map((c) => ({ id: c.consultationId, appointmentDate: c.appointmentDate, chiefComplaint: c.chiefComplaint })));
+
+      const prior = patientConsults[0];
+      if (prior) {
+        const [priorRes, priorReadingsRes] = await Promise.all([
+          supabase.from("consultations").select("*").eq("consultation_id", prior.consultationId).single(),
+          supabase.from("patient_vital_readings").select("template_id, value").eq("booking_id", prior.bookingId),
+        ]);
+        if (priorRes.data) {
+          setLastVisitSoap({
+            id: priorRes.data.consultation_id,
+            bookingId: priorRes.data.booking_id,
+            patientId: priorRes.data.patient_id,
+            doctorName: realBooking.doctorName,
+            appointmentDate: prior.appointmentDate,
+            chiefComplaint: priorRes.data.chief_complaint ?? "",
+            subjective: priorRes.data.subjective ?? "",
+            objective: priorRes.data.objective ?? "",
+            assessment: priorRes.data.assessment ?? "",
+            plan: priorRes.data.plan ?? "",
+            diagnoses: [],
+          });
+        }
+        setLastVisitVitalReadings((priorReadingsRes.data ?? []).map((r) => ({ templateId: r.template_id, value: r.value })));
+      }
+
+      let loadedConsultation: Consultation | undefined;
+      if (consultRes.data) {
+        setConsultationId(consultRes.data.consultation_id);
+        const [diagRes, followRes] = await Promise.all([
+          supabase.from("consultation_diagnoses").select("*").eq("consultation_id", consultRes.data.consultation_id),
+          supabase.from("follow_ups").select("*").eq("consultation_id", consultRes.data.consultation_id).maybeSingle(),
+        ]);
+        const diagnosesLoaded: Diagnosis[] = (diagRes.data ?? []).map((d) => ({
+          code: d.icd10_code ?? "—",
+          description: d.custom_description ?? "",
+          type: d.type,
+        }));
+        loadedConsultation = {
+          id: consultRes.data.consultation_id,
+          bookingId,
+          patientId: consultRes.data.patient_id,
+          doctorName: realBooking.doctorName,
+          appointmentDate: realBooking.appointmentDate,
+          chiefComplaint: consultRes.data.chief_complaint ?? "",
+          subjective: consultRes.data.subjective ?? "",
+          objective: consultRes.data.objective ?? "",
+          assessment: consultRes.data.assessment ?? "",
+          plan: consultRes.data.plan ?? "",
+          diagnoses: diagnosesLoaded,
+          followUpDate: followRes.data?.follow_up_date ?? undefined,
+          followUpReason: followRes.data?.reason ?? undefined,
+          followUpInstructions: followRes.data?.instructions ?? undefined,
+          followUpReminder: followRes.data?.reminder_enabled ?? true,
+        };
+        if (consultRes.data.status === "Completed" || consultRes.data.status === "Amended") {
+          const { data: logs } = await supabase
+            .from("audit_logs")
+            .select("*")
+            .eq("entity_type", "Consultation")
+            .eq("entity_id", consultRes.data.consultation_id)
+            .order("performed_at", { ascending: false });
+          setAmendmentHistory(
+            (logs ?? []).map((l) => ({
+              timestamp: new Date(l.performed_at).toLocaleString(),
+              author: realBooking.doctorName,
+              section: l.details ?? "Consultation record",
+            })),
+          );
+        }
+      }
+
+      setBooking(realBooking);
+      setSavedConsultation(loadedConsultation);
+      setPfAmount(String(realBooking.totalFee || ""));
+      if (loadedConsultation) {
+        setChiefComplaint(loadedConsultation.chiefComplaint);
+        setSubjective(loadedConsultation.subjective);
+        setObjective(loadedConsultation.objective);
+        setAssessment(loadedConsultation.assessment);
+        setPlan(loadedConsultation.plan);
+        setDiagnoses(loadedConsultation.diagnoses);
+        setFollowUpDate(loadedConsultation.followUpDate ?? "");
+        setFollowUpReason(loadedConsultation.followUpReason ?? "");
+        setFollowUpInstructions(loadedConsultation.followUpInstructions ?? "");
+        setFollowUpReminder(loadedConsultation.followUpReminder ?? true);
+      }
+      setLoaded(true);
+    }
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [bookingId]);
 
   const sectionSatisfied = [
     chiefComplaint.trim() !== "",
@@ -353,7 +583,7 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
 
   function buildConsultationRecord(): Consultation {
     return {
-      id: consultation?.id ?? `c${Date.now()}`,
+      id: consultationId ?? `c${Date.now()}`,
       bookingId,
       patientId: booking!.patientId,
       doctorName: booking!.doctorName,
@@ -379,11 +609,68 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     };
   }
 
-  function handleSaveDraft() {
+  // Shared write path for Save Draft / Complete Consultation / Save Changes
+  // (amend) — upserts the consultations row keyed on booking_id, then
+  // delete-reinserts consultation_diagnoses (matches the UI's own
+  // add/remove/mark-primary array semantics) and upserts/clears follow_ups
+  // (Implementation-Phases/07-consultations-vitals.md §7a/7b/7d).
+  async function persistConsultation(status: "Draft" | "Completed" | "Amended"): Promise<string | null> {
+    if (!booking) return null;
+    const supabase = createClient();
+    const payload: Record<string, unknown> = {
+      booking_id: bookingId,
+      patient_id: booking.patientId,
+      doctor_id: booking.doctorId,
+      chief_complaint: chiefComplaint || null,
+      subjective: subjective || null,
+      objective: objective || null,
+      assessment: assessment || null,
+      plan: plan || null,
+      status,
+    };
+    if (status === "Completed") {
+      payload.completed_by_user_id = session?.userId ?? null;
+      payload.completed_at = new Date().toISOString();
+    }
+    const { data, error } = await supabase.from("consultations").upsert(payload, { onConflict: "booking_id" }).select().single();
+    if (error || !data) return null;
+    const savedId = data.consultation_id;
+    setConsultationId(savedId);
+
+    await supabase.from("consultation_diagnoses").delete().eq("consultation_id", savedId);
+    if (diagnoses.length > 0) {
+      await supabase
+        .from("consultation_diagnoses")
+        .insert(diagnoses.map((d) => ({ consultation_id: savedId, custom_description: d.description, type: toDiagnosisType(d) })));
+    }
+
+    if (followUpDate) {
+      await supabase.from("follow_ups").upsert(
+        {
+          consultation_id: savedId,
+          patient_id: booking.patientId,
+          doctor_id: booking.doctorId,
+          follow_up_date: followUpDate,
+          reason: followUpReason || null,
+          instructions: followUpInstructions || null,
+          reminder_enabled: followUpReminder,
+        },
+        { onConflict: "consultation_id" },
+      );
+    } else {
+      await supabase.from("follow_ups").delete().eq("consultation_id", savedId);
+    }
+
+    return savedId;
+  }
+
+  async function handleSaveDraft() {
+    await persistConsultation("Draft");
     setDraftSavedAt(new Date().toLocaleTimeString());
   }
 
-  function handleComplete() {
+  async function handleComplete() {
+    await persistConsultation("Completed");
     setSavedConsultation(buildConsultationRecord());
     setChecklistOpen(false);
     setJustCompleted(true);
@@ -434,12 +721,22 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     else finishCancelAmend();
   }
 
-  function handleSaveChanges() {
-    if (!canComplete) return;
-    const updated = buildConsultationRecord();
-    setSavedConsultation(updated);
+  async function handleSaveChanges() {
+    if (!canComplete || !booking) return;
+    const savedId = await persistConsultation("Amended");
+    if (!savedId) return;
+    const supabase = createClient();
+    const details = "Consultation record";
+    await supabase.from("audit_logs").insert({
+      entity_type: "Consultation",
+      entity_id: savedId,
+      action: "Amended",
+      performed_by_user_id: session?.userId ?? null,
+      details,
+    });
+    setSavedConsultation(buildConsultationRecord());
     setAmendmentHistory((prev) => [
-      { timestamp: new Date().toLocaleString(), author: booking!.doctorName, section: "Consultation record" },
+      { timestamp: new Date().toLocaleString(), author: booking.doctorName, section: details },
       ...prev,
     ]);
     setAmendSnapshot(null);
@@ -472,6 +769,15 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, canComplete]);
+
+  if (!loaded) {
+    return (
+      <AppShell role="doctor">
+        <p className="text-body-md text-on-surface-variant">Loading…</p>
+      </AppShell>
+    );
+  }
+  if (!booking) notFound();
 
   if (justCompleted) {
     return (
@@ -766,7 +1072,7 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
                             .join(" · ")}
                         </p>
                       )}
-                      <VitalsEditor bookingId={bookingId} patientId={booking.patientId} />
+                      <VitalsEditor bookingId={bookingId} patientId={booking.patientId} onSaved={reloadVitalReadings} />
                     </div>
                   )}
 
@@ -815,7 +1121,33 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
                         bookingId={bookingId}
                         group={prescriptionGroup}
                         embedded
-                        onSaved={() => {
+                        onSaved={async () => {
+                          const supabase = createClient();
+                          const { data: g } = await supabase
+                            .from("prescription_groups")
+                            .select("*, prescription_line_items(*)")
+                            .eq("booking_id", bookingId)
+                            .order("created_at", { ascending: false })
+                            .limit(1)
+                            .maybeSingle();
+                          if (g) {
+                            setPrescriptionGroup({
+                              id: g.group_id,
+                              patientId: g.patient_id,
+                              doctorId: g.doctor_id,
+                              bookingId: g.booking_id,
+                              createdAt: g.created_at.slice(0, 10),
+                              items: (g.prescription_line_items ?? []).map((i: DbLineItem) => ({
+                                id: i.id,
+                                rxId: i.medicine_id,
+                                genericName: i.generic_name,
+                                dosage: i.dosage,
+                                quantity: i.quantity,
+                                instruction: i.instruction ?? "",
+                                isControlledSubstance: i.is_controlled_substance,
+                              })),
+                            });
+                          }
                           setRxVersion((v) => v + 1);
                           setRxSavedAt(new Date().toLocaleTimeString());
                         }}
@@ -1047,14 +1379,12 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
 
       <Drawer isOpen={historyOpen} onClose={() => setHistoryOpen(false)} title="Patient History">
         <div className="space-y-md">
-          {mockConsultations
-            .filter((c) => c.patientId === booking.patientId)
-            .map((c) => (
-              <div key={c.id} className="rounded-lg border border-outline-variant p-md text-body-md text-on-surface-variant">
-                <p><strong>{c.appointmentDate}</strong> — {c.doctorName}</p>
-                <p>{c.chiefComplaint}</p>
-              </div>
-            ))}
+          {patientHistory.map((c) => (
+            <div key={c.id} className="rounded-lg border border-outline-variant p-md text-body-md text-on-surface-variant">
+              <p><strong>{c.appointmentDate}</strong> — {booking.doctorName}</p>
+              <p>{c.chiefComplaint}</p>
+            </div>
+          ))}
         </div>
       </Drawer>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, use, useState } from "react";
+import { Suspense, use, useEffect, useState } from "react";
 import { useRouter, useSearchParams, notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
@@ -11,11 +11,9 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
 import { cn } from "@/lib/cn";
+import { createClient } from "@/lib/supabase/client";
 import {
-  mockPatientSummaries,
   mockBookings,
-  mockConsultations,
-  mockPrescriptionGroups,
   mockVaccinations,
   mockDocuments,
   mockLabResults,
@@ -23,6 +21,25 @@ import {
   mockVitalReadings,
 } from "@/data/mock";
 import type { PrescriptionGroup } from "@/data/types";
+import type { Database } from "@/data/supabase-types";
+
+type DbLineItem = Database["public"]["Tables"]["prescription_line_items"]["Row"];
+
+interface RealPatientHeader {
+  id: string;
+  fullName: string;
+  patientCode: string;
+  sex: string;
+  dateOfBirth: string;
+  contactNumber: string;
+}
+
+interface DoctorConsultationEntry {
+  id: string;
+  appointmentDate: string;
+  chiefComplaint: string;
+  diagnosisDescriptions: string[];
+}
 
 const TABS = [
   { id: "timeline", label: "Timeline" },
@@ -43,22 +60,89 @@ function DoctorPatientDetailWorkflow({ id }: { id: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const referredBookingId = searchParams.get("bookingId");
-  const patient = mockPatientSummaries.find((p) => p.id === id);
+  const [loaded, setLoaded] = useState(false);
+  const [patient, setPatient] = useState<RealPatientHeader | null>(null);
+  const [patientConsultations, setPatientConsultations] = useState<DoctorConsultationEntry[]>([]);
+  const [prescriptionGroups, setPrescriptionGroups] = useState<PrescriptionGroup[]>([]);
   const [tab, setTab] = useState(searchParams.get("tab") ?? "timeline");
   const [vitalsView, setVitalsView] = useState<"list" | "table">("list");
   const [vitalsSort, setVitalsSort] = useState<"desc" | "asc">("desc");
   const [rxSort, setRxSort] = useState<"desc" | "asc">("desc");
-  const [deletedRxGroupIds, setDeletedRxGroupIds] = useState<string[]>([]);
   const [printPreviewGroup, setPrintPreviewGroup] = useState<PrescriptionGroup | null>(null);
   const [deleteRxGroupId, setDeleteRxGroupId] = useState<string | null>(null);
 
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [patientRes, consultsRes, rxRes] = await Promise.all([
+        supabase.from("patients").select("patient_id, first_name, last_name, patient_code, sex, date_of_birth, contact_number").eq("patient_id", id).maybeSingle(),
+        supabase
+          .from("consultations")
+          .select("consultation_id, chief_complaint, bookings(appointment_date), consultation_diagnoses(custom_description)")
+          .eq("patient_id", id),
+        supabase.from("prescription_groups").select("*, prescription_line_items(*)").eq("patient_id", id),
+      ]);
+      if (patientRes.data) {
+        const p = patientRes.data;
+        setPatient({
+          id: p.patient_id,
+          fullName: `${p.first_name} ${p.last_name}`,
+          patientCode: p.patient_code,
+          sex: p.sex,
+          dateOfBirth: p.date_of_birth,
+          contactNumber: p.contact_number ?? "",
+        });
+      }
+      const consults = (consultsRes.data ?? [])
+        .map((c) => {
+          const b = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
+          return {
+            id: c.consultation_id,
+            appointmentDate: b?.appointment_date ?? "",
+            chiefComplaint: c.chief_complaint ?? "",
+            diagnosisDescriptions: (c.consultation_diagnoses ?? []).map((d) => d.custom_description ?? "").filter(Boolean),
+          };
+        })
+        .sort((a, b) => b.appointmentDate.localeCompare(a.appointmentDate));
+      setPatientConsultations(consults);
+      setPrescriptionGroups(
+        (rxRes.data ?? []).map((g) => ({
+          id: g.group_id,
+          patientId: g.patient_id,
+          doctorId: g.doctor_id,
+          bookingId: g.booking_id,
+          createdAt: g.created_at.slice(0, 10),
+          items: (g.prescription_line_items ?? []).map((i: DbLineItem) => ({
+            id: i.id,
+            rxId: i.medicine_id,
+            genericName: i.generic_name,
+            dosage: i.dosage,
+            quantity: i.quantity,
+            instruction: i.instruction ?? "",
+            isControlledSubstance: i.is_controlled_substance,
+          })),
+        })),
+      );
+      setLoaded(true);
+    }
+    load();
+  }, [id]);
+
+  if (!loaded) {
+    return (
+      <AppShell role="doctor">
+        <p className="text-body-md text-on-surface-variant">Loading…</p>
+      </AppShell>
+    );
+  }
   if (!patient) notFound();
 
-  // Every tab must be scoped to this patient — previously showed the global
-  // mock arrays regardless of which patient was open (found during the flow
-  // audit; now that every record type carries patientId, this is fixable).
+  // Every tab besides Consultations still reads the mock arrays below — real
+  // wiring for prescriptions/labs/documents/vaccinations is Phase 8/9's job
+  // (Implementation-Phases/08-prescriptions.md, 09-lab-orders-vaccinations-documents.md).
+  // Since `patient.id` is now a real UUID that never matches a mock id, these
+  // tabs correctly show empty for a real patient rather than stale fake data.
   const patientBookings = mockBookings.filter((b) => b.patientId === patient.id);
-  const patientConsultations = mockConsultations.filter((c) => c.patientId === patient.id);
   const patientLabResults = mockLabResults.filter((l) => l.patientId === patient.id);
   const patientDocuments = mockDocuments.filter((d) => d.patientId === patient.id);
   const patientVaccinations = mockVaccinations.filter((v) => v.patientId === patient.id);
@@ -78,9 +162,9 @@ function DoctorPatientDetailWorkflow({ id }: { id: string }) {
 
   // Prescriptions — clinic-prescriptions-fe.md groups by visit; Pencil/Copy/
   // Trash only show when isAppointmentReferred (mapped to referredBookingId).
-  const patientPrescriptionGroups = mockPrescriptionGroups
-    .filter((g) => g.patientId === patient.id && !deletedRxGroupIds.includes(g.id))
-    .sort((a, b) => (rxSort === "desc" ? b.createdAt.localeCompare(a.createdAt) : a.createdAt.localeCompare(b.createdAt)));
+  const patientPrescriptionGroups = [...prescriptionGroups].sort((a, b) =>
+    rxSort === "desc" ? b.createdAt.localeCompare(a.createdAt) : a.createdAt.localeCompare(b.createdAt),
+  );
 
   return (
     <AppShell role="doctor">
@@ -134,7 +218,7 @@ function DoctorPatientDetailWorkflow({ id }: { id: string }) {
               {patientConsultations.map((c) => (
                 <div key={c.id} className="rounded-lg border border-outline-variant p-md text-body-md text-on-surface-variant">
                   <p><strong>{c.appointmentDate}</strong> — {c.chiefComplaint}</p>
-                  <p>{c.diagnoses.map((d) => d.description).join(", ")}</p>
+                  <p>{c.diagnosisDescriptions.join(", ")}</p>
                 </div>
               ))}
             </div>
@@ -429,8 +513,10 @@ function DoctorPatientDetailWorkflow({ id }: { id: string }) {
             </Button>
             <Button
               variant="danger"
-              onClick={() => {
-                setDeletedRxGroupIds((prev) => [...prev, deleteRxGroupId!]);
+              onClick={async () => {
+                const supabase = createClient();
+                await supabase.from("prescription_groups").delete().eq("group_id", deleteRxGroupId!);
+                setPrescriptionGroups((prev) => prev.filter((g) => g.id !== deleteRxGroupId));
                 setDeleteRxGroupId(null);
               }}
             >

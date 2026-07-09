@@ -2,6 +2,7 @@
 
 import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/ui/Icon";
+import { useSession } from "@/components/providers/SessionProvider";
 
 export interface TopbarProps {
   onMenuClick: () => void;
@@ -20,6 +21,10 @@ export function Topbar({ onMenuClick, roleBadge }: TopbarProps) {
   // rather than inventing a new results page. Found unwired during the
   // app-wide decorative-input sweep.
   const [search, setSearch] = useState("");
+  const { session } = useSession();
+  const initials = session?.displayName
+    ? session.displayName.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()
+    : "";
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-outline-variant bg-surface px-lg shadow-sm">
       <div className="flex min-w-0 flex-1 items-center gap-md">
@@ -52,7 +57,17 @@ export function Topbar({ onMenuClick, roleBadge }: TopbarProps) {
           <Icon name="notifications" />
           <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-error" />
         </button>
-        <div className="h-8 w-8 shrink-0 overflow-hidden rounded-full border border-outline-variant bg-surface-container-high" />
+        {session?.displayName && (
+          <span className="hidden text-label-md text-on-surface-variant lg:inline">{session.displayName}</span>
+        )}
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-outline-variant bg-surface-container-high text-label-sm text-on-surface-variant">
+          {session?.avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={session.avatarUrl} alt={session.displayName} className="h-full w-full object-cover" />
+          ) : (
+            initials
+          )}
+        </div>
       </div>
     </header>
   );

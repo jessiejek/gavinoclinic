@@ -1,22 +1,64 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
-import { mockBookings } from "@/data/mock";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
 
-const ME_DOCTOR_ID = "d1";
+interface AppointmentRow {
+  id: string;
+  serviceNames: string[];
+  slotStartTime: string;
+  queueNumber: string | null;
+  status: string;
+  paymentStatus: string;
+}
 
-// Stitch appointments_list_doctor.
+// Stitch appointments_list_doctor. Retiring mockBookings per
+// Implementation-Phases/06-booking-flow.md.
 export default function DoctorAppointmentsPage() {
   const router = useRouter();
+  const { session } = useSession();
+  const meDoctorId = session?.staffId ?? "";
+  const [bookings, setBookings] = useState<AppointmentRow[]>([]);
   const [search, setSearch] = useState("");
-  const rows = mockBookings.filter(
-    (b) => b.doctorId === ME_DOCTOR_ID && `${b.serviceNames.join(" ")} ${b.status}`.toLowerCase().includes(search.toLowerCase()),
-  );
+
+  useEffect(() => {
+    if (!meDoctorId) return;
+    async function load() {
+      const supabase = createClient();
+      const [bookingsRes, servicesRes, paymentsRes] = await Promise.all([
+        supabase.from("bookings").select("*").eq("doctor_id", meDoctorId).order("appointment_date", { ascending: false }),
+        supabase.from("booking_services").select("booking_id, services(name)"),
+        supabase.from("payments").select("booking_id, status"),
+      ]);
+      const paymentByBooking = new Map((paymentsRes.data ?? []).map((p) => [p.booking_id, p.status]));
+      const servicesByBooking = new Map<string, string[]>();
+      for (const row of servicesRes.data ?? []) {
+        const service = Array.isArray(row.services) ? row.services[0] : row.services;
+        const list = servicesByBooking.get(row.booking_id) ?? [];
+        list.push(service?.name ?? "");
+        servicesByBooking.set(row.booking_id, list);
+      }
+      setBookings(
+        (bookingsRes.data ?? []).map((b) => ({
+          id: b.booking_id,
+          serviceNames: servicesByBooking.get(b.booking_id) ?? [],
+          slotStartTime: b.slot_start_time.slice(0, 5),
+          queueNumber: b.queue_number,
+          status: b.status,
+          paymentStatus: paymentByBooking.get(b.booking_id) ?? "Unpaid",
+        })),
+      );
+    }
+    load();
+  }, [meDoctorId]);
+
+  const rows = bookings.filter((b) => `${b.serviceNames.join(" ")} ${b.status}`.toLowerCase().includes(search.toLowerCase()));
 
   return (
     <AppShell role="doctor">

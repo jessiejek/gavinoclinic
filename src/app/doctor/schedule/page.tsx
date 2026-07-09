@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -8,12 +8,21 @@ import { Modal } from "@/components/ui/Modal";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { Toast } from "@/components/ui/Toast";
 import { Icon } from "@/components/ui/Icon";
-import { mockBookings, mockDoctors } from "@/data/mock";
-import type { Doctor, DoctorScheduleDay } from "@/data/types";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
+import { DAYS, dayNameToIndex, indexToDayName } from "@/lib/days";
+import { mockBookings } from "@/data/mock";
+import type { DoctorScheduleDay } from "@/data/types";
 
-// Matches ME_DOCTOR_ID in doctor/dashboard and doctor/appointments — the mock
-// "logged in as" doctor.
-const ME_DOCTOR_ID = "d1";
+function defaultSchedule(): DoctorScheduleDay[] {
+  return DAYS.map((day) => ({ day, isActive: day !== "Sun" && day !== "Sat", startTime: "08:00", endTime: "17:00" }));
+}
+
+interface BlockedDate {
+  id: string;
+  date: string;
+  reason: string;
+}
 
 // Stitch schedule_management_doctor, including the Addendum D12 interim fix:
 // warn about existing bookings before confirming a blocked date. Previously
@@ -21,18 +30,64 @@ const ME_DOCTOR_ID = "d1";
 // particular, and its per-day time inputs + Slot Settings + Save were all
 // unwired — found during the app-wide decorative-input sweep.
 export default function DoctorSchedulePage() {
-  const [doctors, setDoctors] = useState<Doctor[]>(mockDoctors);
-  const me = doctors.find((d) => d.id === ME_DOCTOR_ID)!;
+  const { session } = useSession();
+  const meDoctorId = session?.staffId ?? "";
 
-  const [schedule, setSchedule] = useState<DoctorScheduleDay[]>(me.schedule);
-  const [slotDurationMinutes, setSlotDurationMinutes] = useState(String(me.slotDurationMinutes ?? 30));
+  if (!meDoctorId) {
+    return (
+      <AppShell role="doctor">
+        <p className="text-body-md text-on-surface-variant">Loading your schedule…</p>
+      </AppShell>
+    );
+  }
+
+  // Keyed by doctorId so this editor only ever mounts once the real session
+  // resolves — its useState initial values seed correctly on that one real
+  // mount, and its own useEffect below fetches the real rows.
+  return <ScheduleEditor key={meDoctorId} doctorId={meDoctorId} />;
+}
+
+function ScheduleEditor({ doctorId }: { doctorId: string }) {
+  const [loaded, setLoaded] = useState(false);
+  const [schedule, setSchedule] = useState<DoctorScheduleDay[]>(defaultSchedule());
+  const [slotDurationMinutes, setSlotDurationMinutes] = useState("30");
   const [slotCapacity, setSlotCapacity] = useState("1");
   const [dailyPatientLimit, setDailyPatientLimit] = useState("");
-  const [blockedDates, setBlockedDates] = useState<{ date: string; reason: string }[]>([
-    { date: "2026-07-15", reason: "Conference" },
-  ]);
+  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
   const [addingDate, setAddingDate] = useState<{ date: string; reason: string } | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [doctorRes, scheduleRes, blockedRes] = await Promise.all([
+        supabase.from("doctors").select("slot_duration_minutes, slot_capacity, daily_patient_limit").eq("doctor_id", doctorId).single(),
+        supabase.from("doctor_schedules").select("*").eq("doctor_id", doctorId).order("day_of_week"),
+        supabase.from("doctor_blocked_dates").select("*").eq("doctor_id", doctorId).order("blocked_date"),
+      ]);
+      if (doctorRes.data) {
+        setSlotDurationMinutes(String(doctorRes.data.slot_duration_minutes));
+        setSlotCapacity(String(doctorRes.data.slot_capacity));
+        setDailyPatientLimit(doctorRes.data.daily_patient_limit != null ? String(doctorRes.data.daily_patient_limit) : "");
+      }
+      if (scheduleRes.data && scheduleRes.data.length > 0) {
+        setSchedule(
+          scheduleRes.data.map((d) => ({
+            day: indexToDayName(d.day_of_week),
+            isActive: d.is_active,
+            startTime: d.start_time.slice(0, 5),
+            endTime: d.end_time.slice(0, 5),
+          })),
+        );
+      }
+      if (blockedRes.data) {
+        setBlockedDates(blockedRes.data.map((b) => ({ id: b.id, date: b.blocked_date, reason: b.reason ?? "" })));
+      }
+      setLoaded(true);
+    }
+    load();
+  }, [doctorId]);
 
   function toggleDay(day: string) {
     setSchedule((prev) => prev.map((d) => (d.day === day ? { ...d, isActive: !d.isActive } : d)));
@@ -42,22 +97,77 @@ export default function DoctorSchedulePage() {
     setSchedule((prev) => prev.map((d) => (d.day === day ? { ...d, ...patch } : d)));
   }
 
-  function handleSave() {
-    setDoctors((prev) =>
-      prev.map((d) => (d.id === ME_DOCTOR_ID ? { ...d, schedule, slotDurationMinutes: Number(slotDurationMinutes) || 30 } : d)),
+  async function handleSave() {
+    // Mirror the database's own check constraint (not is_active or end_time >
+    // start_time) client-side first, so a bad range surfaces as a real form
+    // message instead of a raw Postgres error in a toast.
+    const invalidDay = schedule.find((d) => d.isActive && !(d.endTime > d.startTime));
+    if (invalidDay) {
+      setError(`${invalidDay.day}: end time must be after start time.`);
+      return;
+    }
+    setError("");
+
+    const supabase = createClient();
+    await supabase
+      .from("doctors")
+      .update({
+        slot_duration_minutes: Number(slotDurationMinutes) || 30,
+        slot_capacity: Number(slotCapacity) || 1,
+        daily_patient_limit: dailyPatientLimit.trim() ? Number(dailyPatientLimit) : null,
+      })
+      .eq("doctor_id", doctorId);
+
+    await supabase.from("doctor_schedules").upsert(
+      schedule.map((d) => ({
+        doctor_id: doctorId,
+        day_of_week: dayNameToIndex(d.day),
+        is_active: d.isActive,
+        start_time: d.startTime,
+        end_time: d.endTime,
+      })),
+      { onConflict: "doctor_id,day_of_week" },
     );
-    const idx = mockDoctors.findIndex((d) => d.id === ME_DOCTOR_ID);
-    if (idx !== -1) mockDoctors[idx] = { ...mockDoctors[idx], schedule, slotDurationMinutes: Number(slotDurationMinutes) || 30 };
+
     setSavedAt(new Date().toLocaleTimeString());
   }
 
+  async function addBlockedDate() {
+    if (!addingDate?.date) return;
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("doctor_blocked_dates")
+      .insert({ doctor_id: doctorId, blocked_date: addingDate.date, reason: addingDate.reason || null })
+      .select("id")
+      .single();
+    if (data) {
+      setBlockedDates((prev) => [...prev, { id: data.id, date: addingDate.date, reason: addingDate.reason }]);
+    }
+    setAddingDate(null);
+  }
+
+  async function removeBlockedDate(id: string) {
+    const supabase = createClient();
+    await supabase.from("doctor_blocked_dates").delete().eq("id", id);
+    setBlockedDates((prev) => prev.filter((b) => b.id !== id));
+  }
+
   const affectedCount = mockBookings.length; // mock stand-in for a real date-scoped count
+
+  if (!loaded) {
+    return (
+      <AppShell role="doctor">
+        <p className="text-body-md text-on-surface-variant">Loading your schedule…</p>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell role="doctor">
       <div className="space-y-lg">
         {savedAt && <Toast key={savedAt} variant="success" message={`Schedule saved at ${savedAt}.`} />}
         <h2 className="text-headline-lg text-on-surface">Schedule Management</h2>
+        {error && <p className="rounded-lg bg-error-container px-md py-sm text-body-sm text-on-error-container">{error}</p>}
 
         <Card>
           <h3 className="mb-md text-headline-sm text-on-surface">Weekly Schedule</h3>
@@ -117,14 +227,10 @@ export default function DoctorSchedulePage() {
         <Card>
           <h3 className="mb-md text-headline-sm text-on-surface">Blocked Dates</h3>
           <div className="mb-md space-y-sm">
-            {blockedDates.map((b, i) => (
-              <div key={b.date} className="flex items-center justify-between rounded-lg border border-outline-variant p-md">
+            {blockedDates.map((b) => (
+              <div key={b.id} className="flex items-center justify-between rounded-lg border border-outline-variant p-md">
                 <span className="text-body-md">{b.date} — {b.reason}</span>
-                <button
-                  type="button"
-                  onClick={() => setBlockedDates((prev) => prev.filter((_, idx) => idx !== i))}
-                  className="text-on-surface-variant"
-                >
+                <button type="button" onClick={() => removeBlockedDate(b.id)} className="text-on-surface-variant">
                   <Icon name="delete" />
                 </button>
               </div>
@@ -147,12 +253,7 @@ export default function DoctorSchedulePage() {
             <Button variant="secondary" onClick={() => setAddingDate(null)}>
               Cancel
             </Button>
-            <Button
-              onClick={() => {
-                if (addingDate) setBlockedDates((prev) => [...prev, addingDate]);
-                setAddingDate(null);
-              }}
-            >
+            <Button onClick={addBlockedDate} disabled={!addingDate?.date}>
               Proceed
             </Button>
           </>
@@ -165,6 +266,7 @@ export default function DoctorSchedulePage() {
           />
           <input
             placeholder="Reason"
+            value={addingDate?.reason ?? ""}
             onChange={(e) => setAddingDate((prev) => (prev ? { ...prev, reason: e.target.value } : prev))}
             className="w-full rounded-lg border border-outline-variant px-md py-sm"
           />

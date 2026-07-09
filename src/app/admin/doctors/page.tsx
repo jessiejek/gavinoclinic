@@ -1,25 +1,61 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { mockDoctors } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
+import { indexToDayName } from "@/lib/days";
 
-// Stitch doctors_management.
+interface DoctorRow {
+  id: string;
+  name: string;
+  specialization: string;
+  consultationFee: number;
+  status: string;
+  activeDays: string[];
+}
+
+// Stitch doctors_management. Retiring mockDoctors per
+// Implementation-Phases/05-doctors-staff.md — real doctors only from here on.
 export default function AdminDoctorsPage() {
-  const [doctors, setDoctors] = useState(mockDoctors);
+  const [doctors, setDoctors] = useState<DoctorRow[]>([]);
   const [deactivating, setDeactivating] = useState<string | null>(null);
   const target = doctors.find((d) => d.id === deactivating);
 
-  function confirmDeactivate() {
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const [doctorsRes, schedulesRes] = await Promise.all([
+        supabase.from("doctors").select("*, staff_accounts(full_name, status)"),
+        supabase.from("doctor_schedules").select("*").eq("is_active", true),
+      ]);
+      if (doctorsRes.data) {
+        setDoctors(
+          doctorsRes.data.map((d) => ({
+            id: d.doctor_id,
+            name: d.staff_accounts?.full_name ?? "",
+            specialization: d.specialization,
+            consultationFee: Number(d.consultation_fee),
+            status: d.staff_accounts?.status ?? "Invited",
+            activeDays: (schedulesRes.data ?? [])
+              .filter((s) => s.doctor_id === d.doctor_id)
+              .map((s) => indexToDayName(s.day_of_week)),
+          })),
+        );
+      }
+    }
+    load();
+  }, []);
+
+  async function confirmDeactivate() {
     if (!deactivating) return;
+    const supabase = createClient();
+    await supabase.from("staff_accounts").update({ status: "Inactive" }).eq("staff_id", deactivating);
     setDoctors((prev) => prev.map((d) => (d.id === deactivating ? { ...d, status: "Inactive" } : d)));
-    const idx = mockDoctors.findIndex((d) => d.id === deactivating);
-    if (idx !== -1) mockDoctors[idx] = { ...mockDoctors[idx], status: "Inactive" };
     setDeactivating(null);
   }
 
@@ -42,15 +78,15 @@ export default function AdminDoctorsPage() {
               header: "Working Days",
               render: (d) => (
                 <div className="flex flex-wrap gap-1">
-                  {d.schedule.filter((s) => s.isActive).map((s) => (
-                    <span key={s.day} className="rounded bg-surface-container-high px-1.5 py-0.5 text-[10px] text-on-surface-variant">
-                      {s.day}
+                  {d.activeDays.map((day) => (
+                    <span key={day} className="rounded bg-surface-container-high px-1.5 py-0.5 text-[10px] text-on-surface-variant">
+                      {day}
                     </span>
                   ))}
                 </div>
               ),
             },
-            { header: "Status", render: (d) => <StatusPill status={d.status ?? "Active"} /> },
+            { header: "Status", render: (d) => <StatusPill status={d.status} /> },
             {
               header: "Actions",
               align: "right",

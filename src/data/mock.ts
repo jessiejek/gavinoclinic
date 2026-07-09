@@ -323,9 +323,10 @@ export const mockConsultations: Consultation[] = [
   },
 ];
 
-// SOAP speed tooling, scoped to "d1" (the mock logged-in doctor — see
-// ME_DOCTOR_ID in doctor/dashboard and doctor/appointments pages), mirroring
-// mockDoctorFavorites' scoping exactly.
+// SOAP speed tooling, scoped to "d1" (the mock doctor's id — real identity is
+// now resolved via SessionProvider/staff_accounts, but this mock domain data
+// hasn't migrated off the "d1" convention yet), mirroring mockDoctorFavorites'
+// scoping exactly.
 export const mockSoapPhrases: SoapPhrase[] = [
   { id: "sp1", doctorId: "d1", field: "objective", label: "Normal Cardiac Exam", text: "Regular rate and rhythm, no murmurs, rubs, or gallops." },
   { id: "sp2", doctorId: "d1", field: "objective", label: "Normal Lung Exam", text: "Clear breath sounds bilaterally, no wheezes, rales, or rhonchi." },
@@ -438,8 +439,8 @@ export const mockPrescriptionGroups: PrescriptionGroup[] = [
   },
 ];
 
-// Single-medicine reuse shortcuts, scoped to "d1" (the mock logged-in doctor
-// — see ME_DOCTOR_ID in doctor/dashboard and doctor/appointments pages).
+// Single-medicine reuse shortcuts, scoped to "d1" (the mock doctor's id —
+// this mock domain data hasn't migrated off the "d1" convention yet).
 export const mockDoctorFavorites: DoctorFavoriteMedicine[] = [
   {
     id: "fav1",

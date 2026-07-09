@@ -6,24 +6,33 @@ import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
+import { useSession } from "@/components/providers/SessionProvider";
 import { mockBookings, mockDoctors } from "@/data/mock";
 import type { Doctor } from "@/data/types";
 
-const ME_DOCTOR_ID = "d1"; // mock "logged in as" doctor
-
 // Stitch doctor_dashboard.
 export default function DoctorDashboardPage() {
+  const { session } = useSession();
+  const meDoctorId = session?.staffId ?? "";
   const [doctors, setDoctors] = useState<Doctor[]>(mockDoctors);
-  const me = doctors.find((d) => d.id === ME_DOCTOR_ID)!;
+  const me = doctors.find((d) => d.id === meDoctorId);
   // Doctor.md §1: "Today's Queue table (sorted by queue #)" — was relying on
   // array order rather than an explicit sort.
   const queue = mockBookings
-    .filter((b) => b.doctorId === ME_DOCTOR_ID)
+    .filter((b) => b.doctorId === meDoctorId)
     .sort((a, b) => (a.queueNumber ?? "").localeCompare(b.queueNumber ?? ""));
   const upNext = queue.find((b) => b.status === "Confirmed");
 
   function setStatus(status: Doctor["dayStatus"]) {
-    setDoctors((prev) => prev.map((d) => (d.id === ME_DOCTOR_ID ? { ...d, dayStatus: status } : d)));
+    setDoctors((prev) => prev.map((d) => (d.id === meDoctorId ? { ...d, dayStatus: status } : d)));
+  }
+
+  if (!me) {
+    return (
+      <AppShell role="doctor">
+        <p className="text-body-md text-on-surface-variant">Loading your dashboard…</p>
+      </AppShell>
+    );
   }
 
   return (
