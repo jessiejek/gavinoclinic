@@ -1,56 +1,172 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { StatCard } from "@/components/ui/Card";
 import { Toast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
-import { mockPatient, mockDoctors, mockBookings, mockPrescriptionGroups, mockConsultations } from "@/data/mock";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
+import type { Database } from "@/data/supabase-types";
 
-// Stitch screen_2_patient_dashboard.
+type BookingServiceJoin = {
+  services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null;
+};
+
+interface BookingRow {
+  id: string;
+  doctorName: string;
+  serviceNames: string[];
+  appointmentDate: string;
+  slotStartTime: string;
+  status: string;
+  paymentStatus: string;
+}
+
+interface RecentItem {
+  kind: "record" | "prescription";
+  date: string;
+  title: string;
+  subtitle: string;
+}
+
+interface DoctorCard {
+  id: string;
+  name: string;
+  specialization: string;
+  rating: number;
+  reviewCount: number;
+}
+
+// Stitch screen_2_patient_dashboard. Was reading a single hardcoded
+// mockPatient regardless of who was signed in — fixed to scope everything
+// to session.patientId, matching the pattern already used across the rest
+// of the real-data patient pages.
 export default function PatientDashboardPage() {
-  const upcoming = mockBookings.filter((b) => ["Confirmed", "CheckedIn"].includes(b.status));
-  const pendingProof = mockBookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Unpaid");
-  const completed = mockBookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Paid");
+  const { session } = useSession();
+  const [loaded, setLoaded] = useState(false);
+  const [firstName, setFirstName] = useState("");
+  const [isEmailVerified, setIsEmailVerified] = useState(true);
+  const [consentedAt, setConsentedAt] = useState<string | null>(null);
+  const [bookings, setBookings] = useState<BookingRow[]>([]);
+  const [prescriptionCount, setPrescriptionCount] = useState(0);
+  const [recentItems, setRecentItems] = useState<RecentItem[]>([]);
+  const [doctors, setDoctors] = useState<DoctorCard[]>([]);
+
+  useEffect(() => {
+    if (!session?.patientId) return;
+    async function load() {
+      const supabase = createClient();
+      const [patientRes, bookingsRes, rxRes, consultRes, doctorsRes, ratingsRes] = await Promise.all([
+        supabase.from("patients").select("first_name, is_email_verified, consented_at").eq("patient_id", session!.patientId).single(),
+        supabase
+          .from("bookings")
+          .select("*, doctors(staff_accounts(full_name)), booking_services(services(name)), payments(status)")
+          .eq("patient_id", session!.patientId),
+        supabase
+          .from("prescription_groups")
+          .select("group_id, created_at, prescription_line_items(generic_name), bookings(doctors(staff_accounts(full_name)))")
+          .eq("patient_id", session!.patientId),
+        supabase
+          .from("consultations")
+          .select("chief_complaint, doctors(staff_accounts(full_name)), bookings(appointment_date)")
+          .eq("patient_id", session!.patientId),
+        supabase.from("doctors").select("*, staff_accounts(full_name, status)").limit(6),
+        supabase.from("v_doctor_ratings").select("*"),
+      ]);
+
+      if (patientRes.data) {
+        setFirstName(patientRes.data.first_name);
+        setIsEmailVerified(patientRes.data.is_email_verified);
+        setConsentedAt(patientRes.data.consented_at);
+      }
+
+      const mappedBookings: BookingRow[] = (bookingsRes.data ?? []).map((b) => {
+        const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
+        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const payment = Array.isArray(b.payments) ? b.payments[0] : b.payments;
+        return {
+          id: b.booking_id,
+          doctorName: staff?.full_name ?? "",
+          serviceNames: (b.booking_services ?? []).map((bs: BookingServiceJoin) => {
+            const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
+            return svc?.name ?? "";
+          }),
+          appointmentDate: b.appointment_date,
+          slotStartTime: b.slot_start_time.slice(0, 5),
+          status: b.status,
+          paymentStatus: payment?.status ?? "Unpaid",
+        };
+      });
+      setBookings(mappedBookings);
+      setPrescriptionCount(rxRes.data?.length ?? 0);
+
+      const recordItems: RecentItem[] = (consultRes.data ?? []).map((c) => {
+        const doctor = Array.isArray(c.doctors) ? c.doctors[0] : c.doctors;
+        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const booking = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
+        const date = booking?.appointment_date ?? "";
+        return { kind: "record" as const, date, title: c.chief_complaint ?? "", subtitle: `${staff?.full_name ?? ""} • ${date}` };
+      });
+      const rxItems: RecentItem[] = (rxRes.data ?? []).map((g) => {
+        const booking = Array.isArray(g.bookings) ? g.bookings[0] : g.bookings;
+        const doctor = booking ? (Array.isArray(booking.doctors) ? booking.doctors[0] : booking.doctors) : undefined;
+        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const date = g.created_at.slice(0, 10);
+        return {
+          kind: "prescription" as const,
+          date,
+          title: (g.prescription_line_items ?? []).map((i) => i.generic_name).join(", "),
+          subtitle: `${staff?.full_name ?? ""} • ${date}`,
+        };
+      });
+      setRecentItems([...recordItems, ...rxItems].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 2));
+
+      const ratingByDoctor = new Map((ratingsRes.data ?? []).map((r) => [r.doctor_id, r]));
+      setDoctors(
+        (doctorsRes.data ?? [])
+          .filter((d) => d.staff_accounts?.status !== "Inactive")
+          .map((d) => ({
+            id: d.doctor_id,
+            name: d.staff_accounts?.full_name ?? "",
+            specialization: d.specialization,
+            rating: ratingByDoctor.get(d.doctor_id)?.average_rating ?? 0,
+            reviewCount: ratingByDoctor.get(d.doctor_id)?.review_count ?? 0,
+          })),
+      );
+
+      setLoaded(true);
+    }
+    load();
+  }, [session?.patientId]);
+
+  if (!loaded) {
+    return (
+      <AppShell role="patient">
+        <p className="text-body-md text-on-surface-variant">Loading your dashboard…</p>
+      </AppShell>
+    );
+  }
+
+  const upcoming = bookings.filter((b) => ["Confirmed", "CheckedIn"].includes(b.status));
+  const pendingProof = bookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Unpaid");
+  const completed = bookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Paid");
   const nextBooking = upcoming[0];
-
-  const myPrescriptionGroups = mockPrescriptionGroups.filter((g) => g.patientId === mockPatient.id);
-
-  // Patient.md §1: "the 2 most recent medical records/prescriptions" — a
-  // combined, date-sorted feed of both, not a single hardcoded record.
-  const recentItems = [
-    ...mockConsultations.map((c) => ({
-      kind: "record" as const,
-      date: c.appointmentDate,
-      title: c.chiefComplaint,
-      subtitle: `${c.doctorName} • ${c.appointmentDate}`,
-    })),
-    ...myPrescriptionGroups.map((g) => {
-      const booking = mockBookings.find((b) => b.id === g.bookingId);
-      return {
-        kind: "prescription" as const,
-        date: g.createdAt,
-        title: g.items.map((i) => i.genericName).join(", "),
-        subtitle: `${booking?.doctorName ?? ""} • ${g.createdAt}`,
-      };
-    }),
-  ]
-    .sort((a, b) => (a.date < b.date ? 1 : -1))
-    .slice(0, 2);
 
   return (
     <AppShell role="patient">
       <div className="space-y-xl">
         <div className="space-y-sm">
-          {!mockPatient.isEmailVerified && (
+          {!isEmailVerified && (
             <Toast
               variant="warning"
               message="Please verify your email address to ensure full access to your medical records."
               actionLabel="Resend Verification Email"
             />
           )}
-          {!mockPatient.consentedAt && (
+          {!consentedAt && (
             <Toast
               variant="warning"
               message="Your privacy consent needs review to comply with updated healthcare regulations."
@@ -60,7 +176,7 @@ export default function PatientDashboardPage() {
         </div>
 
         <div>
-          <h2 className="text-headline-lg text-on-surface">Welcome back, {mockPatient.firstName}</h2>
+          <h2 className="text-headline-lg text-on-surface">Welcome back, {firstName}</h2>
           <p className="text-body-lg text-on-surface-variant">
             Here is an overview of your health status and upcoming tasks.
           </p>
@@ -70,7 +186,7 @@ export default function PatientDashboardPage() {
           <StatCard icon="calendar_today" value={upcoming.length} label="Scheduled Appointments" eyebrow="Upcoming" href="/patient/bookings" />
           <StatCard icon="receipt_long" value={pendingProof.length} label="Payment Proof Needed" eyebrow="Pending" href="/patient/bookings" />
           <StatCard icon="check_circle" value={completed.length} label="Completed Visits" eyebrow="History" href="/patient/bookings" />
-          <StatCard icon="medication" value={myPrescriptionGroups.length} label="Current Prescriptions" eyebrow="Active" href="/patient/prescriptions" />
+          <StatCard icon="medication" value={prescriptionCount} label="Current Prescriptions" eyebrow="Active" href="/patient/prescriptions" />
         </div>
 
         <div className="hide-scrollbar overflow-x-auto pb-sm">
@@ -125,7 +241,7 @@ export default function PatientDashboardPage() {
                 </Link>
               </div>
               <div className="flex gap-lg overflow-x-auto pb-md">
-                {mockDoctors.map((doc) => (
+                {doctors.map((doc) => (
                   <div
                     key={doc.id}
                     className="flex min-w-[280px] flex-col items-center rounded-xl border border-outline-variant bg-surface-container-lowest p-md text-center"

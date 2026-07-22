@@ -36,10 +36,18 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
   const [submitError, setSubmitError] = useState("");
 
   useEffect(() => {
+    // Wait for session so we can enforce that this booking belongs to the
+    // signed-in patient before showing the form (truthDare Phase 1.2).
+    if (!session?.patientId) return;
     async function load() {
       const supabase = createClient();
       const [bookingRes, reviewRes] = await Promise.all([
-        supabase.from("bookings").select("booking_id, doctor_id, doctors(staff_accounts(full_name))").eq("booking_id", bookingId).single(),
+        supabase
+          .from("bookings")
+          .select("booking_id, doctor_id, patient_id, doctors(staff_accounts(full_name))")
+          .eq("booking_id", bookingId)
+          .eq("patient_id", session!.patientId)
+          .maybeSingle(),
         supabase.from("reviews").select("review_id").eq("booking_id", bookingId).maybeSingle(),
       ]);
       if (!bookingRes.data) {
@@ -53,7 +61,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
       setAlreadyReviewed(!!reviewRes.data);
     }
     load();
-  }, [bookingId]);
+  }, [bookingId, session?.patientId]);
 
   if (booking === null) notFound();
   if (booking === undefined) {
@@ -69,6 +77,19 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
     setSubmitError("");
     setSubmitting(true);
     const supabase = createClient();
+    // Re-check ownership at submit time so a stale UI cannot insert a review
+    // for someone else's booking if the session changed mid-page.
+    const { data: owned } = await supabase
+      .from("bookings")
+      .select("booking_id")
+      .eq("booking_id", booking.id)
+      .eq("patient_id", session.patientId)
+      .maybeSingle();
+    if (!owned) {
+      setSubmitting(false);
+      setSubmitError("You can only review your own visits.");
+      return;
+    }
     const { error } = await supabase.from("reviews").insert({
       booking_id: booking.id,
       doctor_id: booking.doctorId,

@@ -1,11 +1,14 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
-import { mockBookings, mockConsultations, mockPatientSummaries } from "@/data/mock";
+import { createClient } from "@/lib/supabase/server";
+import type { Database } from "@/data/supabase-types";
+
+type DbBookingService = { services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null };
 
 // Stitch appointment_overview_states — 3 states driven by booking status,
 // per React-Conversion-Guide.md §4. Screen 3b (View/Edit split on Completed)
@@ -14,11 +17,49 @@ import { mockBookings, mockConsultations, mockPatientSummaries } from "@/data/mo
 // weights (secondary vs primary), never a stylistic variation of one action.
 export default async function AppointmentOverviewPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const booking = mockBookings.find((b) => b.id === id);
-  if (!booking) notFound();
 
-  const consultation = mockConsultations.find((c) => c.bookingId === booking.id);
-  const patient = mockPatientSummaries.find((p) => p.id === booking.patientId);
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+  const { data: staff } = await supabase.from("staff_accounts").select("staff_id").eq("user_id", user.id).single();
+  if (!staff) redirect("/login");
+
+  const { data: b } = await supabase
+    .from("bookings")
+    .select("*, patients(first_name, last_name, contact_number, email), booking_services(services(name)), payments(status)")
+    .eq("booking_id", id)
+    .eq("doctor_id", staff.staff_id)
+    .maybeSingle();
+  if (!b) notFound();
+
+  const patientRel = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+  const serviceNames = (b.booking_services ?? []).map((bs: DbBookingService) => {
+    const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
+    return svc?.name ?? "";
+  });
+  const paymentRel = Array.isArray(b.payments) ? b.payments[0] : b.payments;
+
+  const { data: consultation } = await supabase
+    .from("consultations")
+    .select("chief_complaint, assessment, plan")
+    .eq("booking_id", id)
+    .maybeSingle();
+
+  const booking = {
+    id: b.booking_id,
+    patientName: patientRel ? `${patientRel.first_name} ${patientRel.last_name}` : "Unknown patient",
+    patientContact: patientRel?.contact_number ?? "",
+    patientEmail: patientRel?.email ?? "",
+    serviceNames,
+    appointmentDate: b.appointment_date,
+    slotStartTime: b.slot_start_time.slice(0, 5),
+    status: b.status,
+    paymentStatus: paymentRel?.status ?? "Unpaid",
+    queueNumber: b.queue_number,
+    totalFee: Number(b.total_fee),
+    amountDue: Number(b.amount_due),
+  };
+
   const isActive = ["Confirmed", "CheckedIn", "InProgress"].includes(booking.status);
   const isCompleted = booking.status === "Completed";
   const isClosed = ["Cancelled", "NoShow"].includes(booking.status);
@@ -36,7 +77,7 @@ export default async function AppointmentOverviewPage({ params }: { params: Prom
         <Card>
           <div className="mb-md flex items-start justify-between">
             <div>
-              <h1 className="text-headline-md text-on-surface">{patient?.fullName ?? "Unknown patient"}</h1>
+              <h1 className="text-headline-md text-on-surface">{booking.patientName}</h1>
               <p className="text-body-md text-on-surface-variant">{booking.serviceNames.join(", ")}</p>
               <p className="text-body-md text-on-surface-variant">{booking.appointmentDate} · {booking.slotStartTime}</p>
             </div>
@@ -46,18 +87,16 @@ export default async function AppointmentOverviewPage({ params }: { params: Prom
             {booking.queueNumber && <span>Queue #{booking.queueNumber}</span>}
             <StatusPill status={booking.paymentStatus} />
           </div>
-          {patient && (
-            <div className="flex flex-wrap gap-md border-t border-outline-variant pt-md text-label-md text-on-surface-variant">
-              <span className="flex items-center gap-xs">
-                <Icon name="call" className="text-[16px]" />
-                {patient.contactNumber}
-              </span>
-              <span className="flex items-center gap-xs">
-                <Icon name="mail" className="text-[16px]" />
-                {patient.email}
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap gap-md border-t border-outline-variant pt-md text-label-md text-on-surface-variant">
+            <span className="flex items-center gap-xs">
+              <Icon name="call" className="text-[16px]" />
+              {booking.patientContact}
+            </span>
+            <span className="flex items-center gap-xs">
+              <Icon name="mail" className="text-[16px]" />
+              {booking.patientEmail}
+            </span>
+          </div>
           <div className="mt-md flex items-center justify-between rounded-lg bg-surface-container-low px-md py-sm text-body-md">
             <span className="text-on-surface-variant">Fee breakdown</span>
             <span className="font-medium text-on-surface">₱{booking.totalFee} total · ₱{booking.amountDue} due</span>
@@ -91,7 +130,7 @@ export default async function AppointmentOverviewPage({ params }: { params: Prom
 
         {isCompleted && consultation && (
           <Card className="space-y-sm text-body-md text-on-surface-variant">
-            <p><strong>Chief Complaint:</strong> {consultation.chiefComplaint}</p>
+            <p><strong>Chief Complaint:</strong> {consultation.chief_complaint}</p>
             <p><strong>Assessment:</strong> {consultation.assessment}</p>
             <p><strong>Plan:</strong> {consultation.plan}</p>
           </Card>

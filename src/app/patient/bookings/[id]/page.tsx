@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
@@ -9,21 +9,96 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { BookingTimeline } from "@/components/ui/BookingTimeline";
-import { mockBookings } from "@/data/mock";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
 
 const TIMELINE = ["Pending", "Confirmed", "CheckedIn", "Completed"];
+
+interface BookingView {
+  id: string;
+  doctorName: string;
+  serviceNames: string[];
+  appointmentDate: string;
+  slotStartTime: string;
+  slotEndTime: string;
+  status: string;
+  queueNumber: string | null;
+  amountDue: number;
+  totalFee: number;
+  paymentStatus: string;
+  paymentMode: string;
+  waivedReason: string | null;
+  createdAt: string;
+}
 
 // Stitch screen_14_booking_detail_states — 4 states driven by the booking's
 // actual status/paymentStatus (per React-Conversion-Guide.md §4: one
 // component with a variant derived from data, not 4 separate components).
 export default function BookingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const booking = mockBookings.find((b) => b.id === id);
+  const { session } = useSession();
+  const [booking, setBooking] = useState<BookingView | null | undefined>(undefined);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [proofOpen, setProofOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
 
-  if (!booking) notFound();
+  useEffect(() => {
+    // Ownership gate: only load once we know who the patient is, and only
+    // return a booking that belongs to them (same idea as doctor appointments
+    // scoping by doctor_id). Without this, any authenticated patient who
+    // guessed a booking UUID could read another patient's visit details.
+    if (!session?.patientId) return;
+    async function load() {
+      const supabase = createClient();
+      const bookingRes = await supabase
+        .from("bookings")
+        .select("*, doctors(staff_accounts(full_name))")
+        .eq("booking_id", id)
+        .eq("patient_id", session!.patientId)
+        .maybeSingle();
+      if (!bookingRes.data) {
+        setBooking(null);
+        return;
+      }
+      const [servicesRes, paymentRes] = await Promise.all([
+        supabase.from("booking_services").select("services(name)").eq("booking_id", id),
+        supabase.from("payments").select("status, waived_reason").eq("booking_id", id).maybeSingle(),
+      ]);
+      const b = bookingRes.data;
+      const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
+      const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+      const payment = paymentRes.data;
+      setBooking({
+        id: b.booking_id,
+        doctorName: staff?.full_name ?? "",
+        serviceNames: (servicesRes.data ?? []).map((s) => {
+          const service = Array.isArray(s.services) ? s.services[0] : s.services;
+          return service?.name ?? "";
+        }),
+        appointmentDate: b.appointment_date,
+        slotStartTime: b.slot_start_time.slice(0, 5),
+        slotEndTime: b.slot_end_time.slice(0, 5),
+        status: b.status,
+        queueNumber: b.queue_number,
+        amountDue: Number(b.amount_due),
+        totalFee: Number(b.total_fee),
+        paymentStatus: payment?.status ?? "Unpaid",
+        paymentMode: b.payment_mode,
+        waivedReason: payment?.waived_reason ?? null,
+        createdAt: b.created_at.slice(0, 10),
+      });
+    }
+    load();
+  }, [id, session?.patientId]);
+
+  if (booking === null) notFound();
+  if (booking === undefined) {
+    return (
+      <AppShell role="patient">
+        <p className="text-body-md text-on-surface-variant">Loading booking…</p>
+      </AppShell>
+    );
+  }
 
   const isClosed = ["Cancelled", "NoShow", "Expired"].includes(booking.status);
   const isUpcoming = ["Confirmed", "CheckedIn"].includes(booking.status);
@@ -71,9 +146,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           <div className="mb-md flex flex-wrap items-center gap-sm text-body-md">
             <span className="font-bold">Amount Due:</span> ₱{booking.amountDue}
             <StatusPill status={booking.paymentStatus} />
-            {booking.isProfessionalFeeWaived && (
+            {booking.paymentStatus === "Waived" && booking.waivedReason && (
               <span className="text-label-sm text-on-surface-variant">
-                (PF waived: {booking.professionalFeeWaivedReason})
+                (PF waived: {booking.waivedReason})
               </span>
             )}
           </div>
@@ -201,8 +276,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             <ReceiptField label="Date" value={booking.appointmentDate} />
             <ReceiptField label="Amount" value={`₱${booking.totalFee}`} />
             <ReceiptField label="Method" value={booking.paymentMode === "PayAtClinic" ? "Pay at Clinic" : "Online"} />
-            {booking.professionalFeeWaivedReason && (
-              <ReceiptField label="Waived Reason" value={booking.professionalFeeWaivedReason} />
+            {booking.waivedReason && (
+              <ReceiptField label="Waived Reason" value={booking.waivedReason} />
             )}
           </div>
         </div>

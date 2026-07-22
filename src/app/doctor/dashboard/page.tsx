@@ -1,33 +1,89 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { useSession } from "@/components/providers/SessionProvider";
-import { mockBookings, mockDoctors } from "@/data/mock";
-import type { Doctor } from "@/data/types";
+import { createClient } from "@/lib/supabase/client";
+import type { Database } from "@/data/supabase-types";
+
+type DbBookingService = { services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null };
+
+type DayStatus = "Available" | "RunningLate" | "UnavailableToday";
+
+interface QueueRow {
+  id: string;
+  patientId: string;
+  patientName: string;
+  serviceNames: string[];
+  slotStartTime: string;
+  queueNumber: string | null;
+  status: string;
+}
 
 // Stitch doctor_dashboard.
 export default function DoctorDashboardPage() {
   const { session } = useSession();
   const meDoctorId = session?.staffId ?? "";
-  const [doctors, setDoctors] = useState<Doctor[]>(mockDoctors);
-  const me = doctors.find((d) => d.id === meDoctorId);
-  // Doctor.md §1: "Today's Queue table (sorted by queue #)" — was relying on
-  // array order rather than an explicit sort.
-  const queue = mockBookings
-    .filter((b) => b.doctorId === meDoctorId)
-    .sort((a, b) => (a.queueNumber ?? "").localeCompare(b.queueNumber ?? ""));
+  const [loaded, setLoaded] = useState(false);
+  const [name, setName] = useState("");
+  const [dayStatus, setDayStatus] = useState<DayStatus>("Available");
+  const [queue, setQueue] = useState<QueueRow[]>([]);
+
+  useEffect(() => {
+    if (!meDoctorId) return;
+    async function load() {
+      const supabase = createClient();
+      const today = new Date().toISOString().slice(0, 10);
+      const [staffRes, statusRes, bookingsRes] = await Promise.all([
+        supabase.from("staff_accounts").select("full_name").eq("staff_id", meDoctorId).single(),
+        supabase.from("doctor_day_statuses").select("status").eq("doctor_id", meDoctorId).eq("status_date", today).maybeSingle(),
+        supabase
+          .from("bookings")
+          .select("*, patients(first_name, last_name), booking_services(services(name))")
+          .eq("doctor_id", meDoctorId)
+          .eq("appointment_date", today),
+      ]);
+      if (staffRes.data) setName(staffRes.data.full_name);
+      setDayStatus((statusRes.data?.status as DayStatus) ?? "Available");
+      const rows: QueueRow[] = (bookingsRes.data ?? [])
+        .map((b) => {
+          const patient = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+          return {
+            id: b.booking_id,
+            patientId: b.patient_id,
+            patientName: patient ? `${patient.first_name} ${patient.last_name}` : "",
+            serviceNames: (b.booking_services ?? []).map((bs: DbBookingService) => {
+              const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
+              return svc?.name ?? "";
+            }),
+            slotStartTime: b.slot_start_time.slice(0, 5),
+            queueNumber: b.queue_number,
+            status: b.status,
+          };
+        })
+        .sort((a, b) => (a.queueNumber ?? "").localeCompare(b.queueNumber ?? ""));
+      setQueue(rows);
+      setLoaded(true);
+    }
+    load();
+  }, [meDoctorId]);
+
   const upNext = queue.find((b) => b.status === "Confirmed");
 
-  function setStatus(status: Doctor["dayStatus"]) {
-    setDoctors((prev) => prev.map((d) => (d.id === meDoctorId ? { ...d, dayStatus: status } : d)));
+  async function setStatus(status: DayStatus) {
+    const supabase = createClient();
+    const today = new Date().toISOString().slice(0, 10);
+    await supabase
+      .from("doctor_day_statuses")
+      .upsert({ doctor_id: meDoctorId, status_date: today, status }, { onConflict: "doctor_id,status_date" });
+    setDayStatus(status);
   }
 
-  if (!me) {
+  if (!loaded) {
     return (
       <AppShell role="doctor">
         <p className="text-body-md text-on-surface-variant">Loading your dashboard…</p>
@@ -36,10 +92,10 @@ export default function DoctorDashboardPage() {
   }
 
   return (
-    <AppShell role="doctor" roleBadge={<StatusPill status={me.dayStatus} />}>
+    <AppShell role="doctor" roleBadge={<StatusPill status={dayStatus} />}>
       <div className="space-y-xl">
         <div>
-          <h2 className="text-headline-lg text-on-surface">Good morning, {me.name}</h2>
+          <h2 className="text-headline-lg text-on-surface">Good morning, {name}</h2>
           <p className="text-body-md text-on-surface-variant">Shift: 8:00 AM - 5:00 PM</p>
         </div>
 
@@ -111,9 +167,9 @@ export default function DoctorDashboardPage() {
           <Card>
             <h3 className="mb-md text-headline-sm text-on-surface">Availability</h3>
             <div className="flex flex-wrap gap-sm">
-              <Button variant={me.dayStatus === "Available" ? "primary" : "secondary"} onClick={() => setStatus("Available")}>Available</Button>
-              <Button variant={me.dayStatus === "RunningLate" ? "primary" : "secondary"} onClick={() => setStatus("RunningLate")}>Running Late</Button>
-              <Button variant={me.dayStatus === "UnavailableToday" ? "primary" : "secondary"} onClick={() => setStatus("UnavailableToday")}>Unavailable Today</Button>
+              <Button variant={dayStatus === "Available" ? "primary" : "secondary"} onClick={() => setStatus("Available")}>Available</Button>
+              <Button variant={dayStatus === "RunningLate" ? "primary" : "secondary"} onClick={() => setStatus("RunningLate")}>Running Late</Button>
+              <Button variant={dayStatus === "UnavailableToday" ? "primary" : "secondary"} onClick={() => setStatus("UnavailableToday")}>Unavailable Today</Button>
             </div>
           </Card>
           <Card>

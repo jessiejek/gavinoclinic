@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { StatCard } from "@/components/ui/Card";
@@ -9,20 +9,73 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Toast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
-import { mockBookings } from "@/data/mock";
+import { createClient } from "@/lib/supabase/client";
 
-// Stitch staff_dashboard.
+interface QueueRow {
+  id: string;
+  patientName: string;
+  doctorName: string;
+  slotStartTime: string;
+  queueNumber: string | null;
+  status: string;
+  paymentStatus: string;
+  isWalkIn: boolean;
+}
+
+// Stitch staff_dashboard. Was reading mockBookings regardless of what's
+// actually scheduled today — fixed to a real query scoped to today's date,
+// matching the pattern already used by doctor/dashboard.
 export default function StaffDashboardPage() {
   const router = useRouter();
-  const [bookings, setBookings] = useState(mockBookings);
+  const [loaded, setLoaded] = useState(false);
+  const [bookings, setBookings] = useState<QueueRow[]>([]);
+
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const today = new Date().toISOString().slice(0, 10);
+      const { data } = await supabase
+        .from("bookings")
+        .select("*, patients(first_name, last_name), doctors(staff_accounts(full_name)), payments(status)")
+        .eq("appointment_date", today);
+      const rows: QueueRow[] = (data ?? []).map((b) => {
+        const patient = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+        const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
+        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const payment = Array.isArray(b.payments) ? b.payments[0] : b.payments;
+        return {
+          id: b.booking_id,
+          patientName: patient ? `${patient.first_name} ${patient.last_name}` : "",
+          doctorName: staff?.full_name ?? "",
+          slotStartTime: b.slot_start_time.slice(0, 5),
+          queueNumber: b.queue_number,
+          status: b.status,
+          paymentStatus: payment?.status ?? "Unpaid",
+          isWalkIn: b.is_walk_in,
+        };
+      });
+      setBookings(rows);
+      setLoaded(true);
+    }
+    load();
+  }, []);
+
   const todaysQueue = bookings.filter((b) => ["Confirmed", "CheckedIn"].includes(b.status));
   const readyForPayment = bookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Unpaid");
+  const walkInsToday = bookings.filter((b) => b.isWalkIn);
 
-  function toggleCheckIn(id: string) {
-    setBookings((prev) =>
-      prev.map((b) =>
-        b.id === id ? { ...b, status: b.status === "Confirmed" ? "CheckedIn" : "Confirmed" } : b,
-      ),
+  async function toggleCheckIn(id: string, currentStatus: string) {
+    const nextStatus = currentStatus === "Confirmed" ? "CheckedIn" : "Confirmed";
+    const supabase = createClient();
+    await supabase.from("bookings").update({ status: nextStatus }).eq("booking_id", id);
+    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, status: nextStatus } : b)));
+  }
+
+  if (!loaded) {
+    return (
+      <AppShell role="staff">
+        <p className="text-body-md text-on-surface-variant">Loading dashboard…</p>
+      </AppShell>
     );
   }
 
@@ -34,7 +87,7 @@ export default function StaffDashboardPage() {
         <div className="grid grid-cols-1 gap-lg md:grid-cols-4">
           <StatCard icon="event_note" value={todaysQueue.length} label="Today's Appointments" />
           <StatCard icon="payments" value={readyForPayment.length} label="Ready for Payment" href="/staff/payments" />
-          <StatCard icon="directions_walk" value={0} label="Walk-Ins Today" href="/staff/bookings?filter=walkin" />
+          <StatCard icon="directions_walk" value={walkInsToday.length} label="Walk-Ins Today" href="/staff/bookings?filter=walkin" />
           <StatCard icon="check_circle" value={todaysQueue.length} label="Confirmed Today" />
         </div>
 
@@ -92,7 +145,7 @@ export default function StaffDashboardPage() {
                       <StatusPill status={b.status} />
                     </td>
                     <td className="px-lg py-md text-right">
-                      <Button variant="secondary" onClick={() => toggleCheckIn(b.id)}>
+                      <Button variant="secondary" onClick={() => toggleCheckIn(b.id, b.status)}>
                         {b.status === "Confirmed" ? "Check In" : "Undo Check-In"}
                       </Button>
                     </td>

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { StepIndicator } from "@/components/ui/StepIndicator";
 import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
+import { registerPatientAccount } from "@/app/actions/registerPatientAccount";
 import { parseSlotTo24h, addMinutes } from "@/lib/bookingTime";
 import { cn } from "@/lib/cn";
 
@@ -226,37 +227,33 @@ function BookingWizard() {
       }
       setPatientId(patient.patient_id);
     } else {
+      if (!registerSex) {
+        setAuthError("Please select a sex.");
+        setAuthSubmitting(false);
+        return;
+      }
       const { data, error } = await supabase.auth.signUp({ email: registerEmail, password: registerPassword });
       if (error || !data.user) {
         setAuthError(error?.message ?? "Could not create your account.");
         setAuthSubmitting(false);
         return;
       }
-      await supabase.from("profiles").insert({ id: data.user.id, role: "Patient" });
-      // MF-<4 digits> matches the scheme already established in
-      // admin/patients' Add Patient flow — see Implementation-Phases/04-patients.md.
-      const patientCode = `MF-${Math.floor(1000 + Math.random() * 9000)}`;
-      const { data: patient, error: patientError } = await supabase
-        .from("patients")
-        .insert({
-          user_id: data.user.id,
-          patient_code: patientCode,
-          first_name: registerFirstName,
-          last_name: registerLastName,
-          date_of_birth: registerDob,
-          sex: registerSex,
-          contact_number: registerContact,
-          email: registerEmail,
-          is_guest: false,
-        })
-        .select("patient_id")
-        .single();
-      if (patientError || !patient) {
-        setAuthError("Your account was created, but the patient profile failed to save. Contact the clinic.");
+      // Profile + patient rows are created server-side with role forced to
+      // Patient — never accept a role from the browser (truthDare Phase 1.3).
+      const result = await registerPatientAccount({
+        firstName: registerFirstName,
+        lastName: registerLastName,
+        dateOfBirth: registerDob,
+        sex: registerSex,
+        contactNumber: registerContact,
+        email: registerEmail,
+      });
+      if (!result.success) {
+        setAuthError(result.error);
         setAuthSubmitting(false);
         return;
       }
-      setPatientId(patient.patient_id);
+      setPatientId(result.patientId);
     }
 
     setAuthSubmitting(false);
