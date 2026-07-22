@@ -89,11 +89,9 @@ For EVERY item below, use this template prompt (fill the blanks):
 
 ### 4.2 Admin → Calendar
 
-- [ ] **File:** `src/app/admin/calendar/page.tsx`
-- [ ] **Remove mocks:** `mockDoctors`, `mockBookings`.
-- [ ] **Load real:** doctors + bookings for the visible week date range.
-- [ ] **GOOD EXAMPLE (partial):** `src/app/doctor/schedule/page.tsx` for schedule ideas; for bookings list pattern use `src/app/admin/bookings/page.tsx`.
-- [ ] **Done when:** calendar shows real appointments for the selected week.
+- [x] **File:** `src/app/admin/calendar/page.tsx`
+- [x] Removed mocks; loads real doctors + bookings for the visible week.
+- [x] Week navigation uses real “today” (Monday start).
 
 ### 4.3 Admin → Walk-In
 
