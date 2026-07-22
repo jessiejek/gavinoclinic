@@ -83,12 +83,9 @@ For EVERY item below, use this template prompt (fill the blanks):
 
 ### 4.1 Admin → Patient Detail
 
-- [ ] **File:** `src/app/admin/patients/[id]/page.tsx`
-- [ ] **Remove mocks:** patient summary / bookings / consultations mocks.
-- [ ] **Load real:** `patients` by id; related `bookings` / `consultations` if the UI shows them.
-- [ ] **Wire Edit Save:** update `patients` row (do not only close the modal).
-- [ ] **GOOD EXAMPLE:** `src/app/patient/profile/page.tsx`
-- [ ] **Done when:** editing a patient and saving persists after refresh.
+- [x] **File:** `src/app/admin/patients/[id]/page.tsx`
+- [x] Removed mocks; loads real `patients` + `bookings` + `consultations`.
+- [x] Edit Save updates `patients` and refreshes local state.
 
 ### 4.2 Admin → Calendar
 
