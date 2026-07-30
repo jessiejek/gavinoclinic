@@ -10,6 +10,7 @@ import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 import { registerPatientAccount } from "@/app/actions/registerPatientAccount";
 import { parseSlotTo24h, addMinutes } from "@/lib/bookingTime";
+import { one } from "@/lib/one";
 import { cn } from "@/lib/cn";
 
 const STEPS = ["Doctor", "Date", "Time", "Review", "Sign in", "Payment"];
@@ -79,11 +80,11 @@ function BookingWizard() {
         supabase.from("doctor_blocked_dates").select("*"),
       ]);
       const ratingByDoctor = new Map((ratingsRes.data ?? []).map((r) => [r.doctor_id, r.average_rating]));
-      const activeDoctors = (doctorsRes.data ?? []).filter((d) => d.staff_accounts?.status !== "Inactive");
+      const activeDoctors = (doctorsRes.data ?? []).filter((d) => one(d.staff_accounts)?.status !== "Inactive");
       setDoctors(
         activeDoctors.map((d) => ({
           id: d.doctor_id,
-          name: d.staff_accounts?.full_name ?? "",
+          name: one(d.staff_accounts)?.full_name ?? "",
           specialization: d.specialization,
           consultationFee: Number(d.consultation_fee),
           rating: Number(ratingByDoctor.get(d.doctor_id) ?? 0),
@@ -91,7 +92,7 @@ function BookingWizard() {
           services: (servicesRes.data ?? [])
             .filter((s) => s.doctor_id === d.doctor_id)
             .map((s) => {
-              const service = Array.isArray(s.services) ? s.services[0] : s.services;
+              const service = one(s.services);
               return { id: s.service_id, name: service?.name ?? "", price: Number(service?.price ?? 0) };
             }),
         })),
@@ -169,7 +170,7 @@ function BookingWizard() {
       .select("*", { count: "exact", head: true })
       .eq("doctor_id", doctor.id)
       .eq("appointment_date", date);
-    const queueNumber = `${doctor.name.trim().charAt(0).toUpperCase()}-${(count ?? 0) + 1}`;
+    const queueNumber = `${(doctor.name ?? "").trim().charAt(0).toUpperCase() || "Q"}-${(count ?? 0) + 1}`;
 
     const { data: booking, error: bookingError } = await supabase
       .from("bookings")

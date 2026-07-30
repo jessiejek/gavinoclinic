@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
@@ -22,7 +21,6 @@ function accountStatus(userId: string | null, isGuest: boolean): PatientSummary[
 
 // Stitch patients_list_admin.
 export default function AdminPatientsPage() {
-  const router = useRouter();
   const [search, setSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [patients, setPatients] = useState<PatientSummary[]>([]);
@@ -116,7 +114,7 @@ export default function AdminPatientsPage() {
           ]}
           rows={rows}
           rowKey={(p) => p.id}
-          onRowClick={(p) => router.push(`/admin/patients/${p.id}`)}
+          rowHref={(p) => `/admin/patients/${p.id}`}
           renderMobileCard={(p) => (
             <div className="space-y-xs">
               <div className="flex items-center justify-between">

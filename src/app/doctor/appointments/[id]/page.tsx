@@ -6,9 +6,7 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/server";
-import type { Database } from "@/data/supabase-types";
-
-type DbBookingService = { services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null };
+import { one, serviceNames } from "@/lib/one";
 
 // Stitch appointment_overview_states — 3 states driven by booking status,
 // per React-Conversion-Guide.md §4. Screen 3b (View/Edit split on Completed)
@@ -24,33 +22,29 @@ export default async function AppointmentOverviewPage({ params }: { params: Prom
   const { data: staff } = await supabase.from("staff_accounts").select("staff_id").eq("user_id", user.id).single();
   if (!staff) redirect("/login");
 
-  const { data: b } = await supabase
-    .from("bookings")
-    .select("*, patients(first_name, last_name, contact_number, email), booking_services(services(name)), payments(status)")
-    .eq("booking_id", id)
-    .eq("doctor_id", staff.staff_id)
-    .maybeSingle();
+  // Booking + consultation in parallel — sequential awaits were adding an
+  // extra Supabase round-trip before any HTML could stream back.
+  const [{ data: b }, { data: consultation }] = await Promise.all([
+    supabase
+      .from("bookings")
+      .select("*, patients(first_name, last_name, contact_number, email), booking_services(services(name)), payments(status)")
+      .eq("booking_id", id)
+      .eq("doctor_id", staff.staff_id)
+      .maybeSingle(),
+    supabase.from("consultations").select("chief_complaint, assessment, plan").eq("booking_id", id).maybeSingle(),
+  ]);
   if (!b) notFound();
 
-  const patientRel = Array.isArray(b.patients) ? b.patients[0] : b.patients;
-  const serviceNames = (b.booking_services ?? []).map((bs: DbBookingService) => {
-    const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
-    return svc?.name ?? "";
-  });
-  const paymentRel = Array.isArray(b.payments) ? b.payments[0] : b.payments;
-
-  const { data: consultation } = await supabase
-    .from("consultations")
-    .select("chief_complaint, assessment, plan")
-    .eq("booking_id", id)
-    .maybeSingle();
+  const patientRel = one(b.patients);
+  const serviceNamesList = serviceNames(b.booking_services);
+  const paymentRel = one(b.payments);
 
   const booking = {
     id: b.booking_id,
     patientName: patientRel ? `${patientRel.first_name} ${patientRel.last_name}` : "Unknown patient",
     patientContact: patientRel?.contact_number ?? "",
     patientEmail: patientRel?.email ?? "",
-    serviceNames,
+    serviceNames: serviceNamesList,
     appointmentDate: b.appointment_date,
     slotStartTime: b.slot_start_time.slice(0, 5),
     status: b.status,
@@ -110,14 +104,14 @@ export default async function AppointmentOverviewPage({ params }: { params: Prom
             </Link>
           )}
           {isCompleted && (
-            <div className="flex gap-md">
+            <div className="flex flex-col gap-md sm:flex-row">
               <Link href={`/doctor/consultation/${booking.id}?mode=view`} className="flex-1">
                 <Button variant="secondary" className="w-full">
                   View Consultation
                 </Button>
               </Link>
               <Link href={`/doctor/consultation/${booking.id}?mode=amend`} className="flex-1">
-                <Button className="w-full">Edit / Amend Consultation</Button>
+                <Button className="w-full">Edit / Amend</Button>
               </Link>
             </div>
           )}

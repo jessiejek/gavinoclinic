@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { DataTable } from "@/components/ui/DataTable";
@@ -36,7 +35,6 @@ interface DoctorOption {
 // Stitch bookings_list_admin. Retiring mockBookings per
 // Implementation-Phases/06-booking-flow.md.
 export default function AdminBookingsPage() {
-  const router = useRouter();
   const [bookings, setBookings] = useState<BookingRow[]>([]);
   const [doctors, setDoctors] = useState<DoctorOption[]>([]);
   const [doctorFilter, setDoctorFilter] = useState("all");
@@ -130,7 +128,7 @@ export default function AdminBookingsPage() {
           ]}
           rows={rows}
           rowKey={(r) => r.id}
-          onRowClick={(r) => router.push(`/admin/bookings/${r.id}`)}
+          rowHref={(r) => `/admin/bookings/${r.id}`}
           renderMobileCard={(r) => (
             <div className="space-y-xs">
               <div className="flex items-center justify-between">

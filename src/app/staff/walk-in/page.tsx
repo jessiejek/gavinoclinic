@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -9,13 +10,21 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
 import { parseSlotTo24h, addMinutes } from "@/lib/bookingTime";
-import { mockPatientSummaries } from "@/data/mock";
-import type { PatientSummary } from "@/data/types";
 import { cn } from "@/lib/cn";
+import { printHtml, escapeHtml } from "@/lib/print";
 
 const STEPS = ["Patient", "Slot", "Confirm"];
 const SLOTS = ["09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM"];
-const BLANK_QUICK_REGISTER = { firstName: "", lastName: "", dateOfBirth: "", contactNumber: "" };
+const BLANK_QUICK_REGISTER = { firstName: "", lastName: "", dateOfBirth: "", contactNumber: "", sex: "" as "" | "Male" | "Female" };
+
+interface PatientRow {
+  id: string;
+  patientCode: string;
+  fullName: string;
+  contactNumber: string;
+  email: string;
+  accountStatus: "LinkedAccount" | "NoAccount" | "AccountUnknown";
+}
 
 interface WalkInDoctor {
   id: string;
@@ -25,66 +34,93 @@ interface WalkInDoctor {
   dayStatus: string;
 }
 
+function accountStatus(userId: string | null, isGuest: boolean): PatientRow["accountStatus"] {
+  if (userId) return "LinkedAccount";
+  return isGuest ? "NoAccount" : "AccountUnknown";
+}
+
 // Stitch walk_in_patient_selection / walk_in_slot_selection /
-// walk_in_confirm_create / walk_in_confirmation — one stateful wizard per
-// React-Conversion-Guide.md §4.
+// walk_in_confirm_create / walk_in_confirmation — same 3-step pattern as
+// admin walk-in, wired to real patients + bookings + unpaid payments.
 export default function StaffWalkInPage() {
   const [step, setStep] = useState<1 | 2 | 3 | "done">(1);
-  const [patientId, setPatientId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [patientSearch, setPatientSearch] = useState("");
+  const [patients, setPatients] = useState<PatientRow[]>([]);
   const [quickRegisterOpen, setQuickRegisterOpen] = useState(false);
+  const [quickRegister, setQuickRegister] = useState(BLANK_QUICK_REGISTER);
+  const [preparePortal, setPreparePortal] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [registerError, setRegisterError] = useState("");
   const [doctors, setDoctors] = useState<WalkInDoctor[]>([]);
+  const [patientId, setPatientId] = useState<string | null>(null);
   const [doctorId, setDoctorId] = useState<string | null>(null);
   const [slot, setSlot] = useState<string | null>(null);
   const [queueNumber, setQueueNumber] = useState<string | null>(null);
   const [createdBookingId, setCreatedBookingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
-  // Staff.md §5: "debounced search (name/code/phone/email)" — was a
-  // decorative input with no filtering logic.
-  const [patientSearch, setPatientSearch] = useState("");
 
   useEffect(() => {
     async function load() {
       const supabase = createClient();
       const today = new Date().toISOString().slice(0, 10);
-      const [doctorsRes, dayStatusRes] = await Promise.all([
-        supabase.from("doctors").select("*, staff_accounts(full_name, status)"),
+      const [patientsRes, doctorsRes, dayStatusRes] = await Promise.all([
+        supabase
+          .from("patients")
+          .select("patient_id, patient_code, first_name, last_name, contact_number, email, user_id, is_guest")
+          .order("created_at", { ascending: false }),
+        supabase.from("doctors").select("doctor_id, consultation_fee, slot_duration_minutes, staff_accounts(full_name, status)"),
         supabase.from("doctor_day_statuses").select("doctor_id, status").eq("status_date", today),
       ]);
+
+      setPatients(
+        (patientsRes.data ?? []).map((p) => ({
+          id: p.patient_id,
+          patientCode: p.patient_code,
+          fullName: `${p.first_name} ${p.last_name}`,
+          contactNumber: p.contact_number ?? "",
+          email: p.email,
+          accountStatus: accountStatus(p.user_id, p.is_guest),
+        })),
+      );
+
       const dayStatusByDoctor = new Map((dayStatusRes.data ?? []).map((s) => [s.doctor_id, s.status]));
       setDoctors(
         (doctorsRes.data ?? [])
-          .filter((d) => d.staff_accounts?.status !== "Inactive")
-          .map((d) => ({
-            id: d.doctor_id,
-            name: d.staff_accounts?.full_name ?? "",
-            consultationFee: Number(d.consultation_fee),
-            slotDurationMinutes: d.slot_duration_minutes,
-            dayStatus: dayStatusByDoctor.get(d.doctor_id) ?? "Available",
-          })),
+          .filter((d) => {
+            const staff = Array.isArray(d.staff_accounts) ? d.staff_accounts[0] : d.staff_accounts;
+            return staff?.status !== "Inactive";
+          })
+          .map((d) => {
+            const staff = Array.isArray(d.staff_accounts) ? d.staff_accounts[0] : d.staff_accounts;
+            return {
+              id: d.doctor_id,
+              name: staff?.full_name ?? "",
+              consultationFee: Number(d.consultation_fee),
+              slotDurationMinutes: d.slot_duration_minutes,
+              dayStatus: dayStatusByDoctor.get(d.doctor_id) ?? "Available",
+            };
+          }),
       );
+
+      setLoading(false);
     }
+
     load();
   }, []);
-  // "+ Quick Register New Patient" sub-form — was fully decorative (no
-  // value=/onChange= on any field) per Implementation-Phases/04-patients.md
-  // §4b. Sex isn't in the doc's own field list for this form, but
-  // patients.sex is `not null` — added it, same load-bearing-gap reasoning
-  // as the booking wizard's missing Email field in §4c.
-  const [quickRegister, setQuickRegister] = useState({ ...BLANK_QUICK_REGISTER, sex: "" as "" | "Male" | "Female" });
-  const [preparePortal, setPreparePortal] = useState(false);
-  const [registering, setRegistering] = useState(false);
-  const [registerError, setRegisterError] = useState("");
-  // Real inserts (both admin/patients-style quick-register and the pre-existing
-  // mock search results) need to render side by side — this holds the ones
-  // created in this session, since they won't be in mockPatientSummaries.
-  const [quickRegisteredPatients, setQuickRegisteredPatients] = useState<PatientSummary[]>([]);
 
+  const patient = patients.find((p) => p.id === patientId);
+  const doctor = doctors.find((d) => d.id === doctorId);
+  const filteredPatients = patients.filter((p) =>
+    `${p.fullName} ${p.patientCode} ${p.contactNumber} ${p.email}`.toLowerCase().includes(patientSearch.toLowerCase()),
+  );
   const canQuickRegister =
     quickRegister.firstName.trim() !== "" &&
     quickRegister.lastName.trim() !== "" &&
     quickRegister.dateOfBirth.trim() !== "" &&
     quickRegister.sex !== "";
+  const today = new Date().toISOString().slice(0, 10);
 
   async function handleQuickRegister() {
     if (!canQuickRegister) return;
@@ -105,43 +141,33 @@ export default function StaffWalkInPage() {
         is_guest: true,
         user_id: null,
       })
-      .select("*")
+      .select("patient_id, patient_code, first_name, last_name, contact_number, email, user_id, is_guest")
       .single();
     setRegistering(false);
     if (error || !data) {
       setRegisterError("Could not register this patient. Try again.");
       return;
     }
-    const summary: PatientSummary = {
+    const created: PatientRow = {
       id: data.patient_id,
       patientCode: data.patient_code,
       fullName: `${data.first_name} ${data.last_name}`,
-      sex: data.sex,
-      dateOfBirth: data.date_of_birth,
       contactNumber: data.contact_number ?? "",
       email: data.email,
-      accountStatus: "NoAccount",
+      accountStatus: accountStatus(data.user_id, data.is_guest),
     };
-    setQuickRegisteredPatients((prev) => [...prev, summary]);
-    setPatientId(summary.id);
-    setQuickRegister({ ...BLANK_QUICK_REGISTER, sex: "" });
+    setPatients((prev) => [created, ...prev]);
+    setPatientId(created.id);
+    setQuickRegister(BLANK_QUICK_REGISTER);
     setPreparePortal(false);
     setQuickRegisterOpen(false);
   }
-
-  const patient = quickRegisteredPatients.find((p) => p.id === patientId) ?? mockPatientSummaries.find((p) => p.id === patientId);
-  const doctor = doctors.find((d) => d.id === doctorId);
-  const filteredPatients = [...quickRegisteredPatients, ...mockPatientSummaries].filter((p) =>
-    `${p.fullName} ${p.patientCode} ${p.contactNumber} ${p.email}`.toLowerCase().includes(patientSearch.toLowerCase()),
-  );
 
   async function handleCreateBooking() {
     if (!patient || !doctor || !slot) return;
     setCreateError("");
     setCreating(true);
     const supabase = createClient();
-
-    const today = new Date().toISOString().slice(0, 10);
     const startTime = parseSlotTo24h(slot);
     const endTime = addMinutes(startTime, doctor.slotDurationMinutes || 30);
 
@@ -150,7 +176,7 @@ export default function StaffWalkInPage() {
       .select("*", { count: "exact", head: true })
       .eq("doctor_id", doctor.id)
       .eq("appointment_date", today);
-    const newQueueNumber = `${doctor.name.trim().charAt(0).toUpperCase()}-${(count ?? 0) + 1}`;
+    const newQueueNumber = `${(doctor.name ?? "").trim().charAt(0).toUpperCase() || "Q"}-${(count ?? 0) + 1}`;
 
     const { data: booking, error: bookingError } = await supabase
       .from("bookings")
@@ -170,17 +196,31 @@ export default function StaffWalkInPage() {
       })
       .select("booking_id")
       .single();
+
     if (bookingError || !booking) {
       setCreating(false);
       setCreateError("Could not create this booking. Please try again.");
       return;
     }
-    await supabase.from("payments").insert({ booking_id: booking.booking_id, amount: doctor.consultationFee, status: "Unpaid" });
+
+    await supabase.from("payments").insert({
+      booking_id: booking.booking_id,
+      amount: doctor.consultationFee,
+      status: "Unpaid",
+    });
 
     setCreating(false);
     setCreatedBookingId(booking.booking_id);
     setQueueNumber(newQueueNumber);
     setStep("done");
+  }
+
+  if (loading) {
+    return (
+      <AppShell role="staff">
+        <p className="text-body-md text-on-surface-variant">Loading walk-in setup...</p>
+      </AppShell>
+    );
   }
 
   if (step === "done") {
@@ -195,7 +235,22 @@ export default function StaffWalkInPage() {
             <p className="text-label-md text-on-surface-variant">{doctor?.name} · {slot}</p>
           </div>
           <div className="flex gap-md">
-            <Button variant="secondary" className="flex-1">
+            <Button
+              variant="secondary"
+              className="flex-1"
+              onClick={() => {
+                printHtml(
+                  `Queue ${queueNumber ?? ""}`,
+                  `<div class="slip">
+                    <div class="brand">Walk-in Queue Slip</div>
+                    <div class="queue">Queue #${escapeHtml(queueNumber ?? "—")}</div>
+                    <p><strong>${escapeHtml(patient?.fullName ?? "Patient")}</strong></p>
+                    <p class="muted">${escapeHtml(doctor?.name ?? "Doctor")} · ${escapeHtml(slot ?? "")}</p>
+                    <p class="muted">${escapeHtml(new Date().toLocaleDateString())}</p>
+                   </div>`,
+                );
+              }}
+            >
               Print Queue Slip
             </Button>
             <Button
@@ -213,9 +268,9 @@ export default function StaffWalkInPage() {
             </Button>
           </div>
           {createdBookingId && (
-            <a href={`/staff/bookings/${createdBookingId}`} className="mt-md inline-block text-label-sm text-primary hover:underline">
+            <Link href={`/staff/bookings/${createdBookingId}`} className="mt-md inline-block text-label-sm text-primary hover:underline">
               View Booking Details
-            </a>
+            </Link>
           )}
         </Card>
       </AppShell>
@@ -286,7 +341,6 @@ export default function StaffWalkInPage() {
                   value={quickRegister.dateOfBirth}
                   onChange={(e) => setQuickRegister((prev) => ({ ...prev, dateOfBirth: e.target.value }))}
                   type="date"
-                  placeholder="Date of Birth*"
                   className="rounded-lg border border-outline-variant px-md py-sm"
                 />
                 <select
@@ -313,13 +367,7 @@ export default function StaffWalkInPage() {
                     Not wired yet — this registers as a guest record for now; portal invites need an email field this form doesn&apos;t collect.
                   </p>
                 )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={handleQuickRegister}
-                  disabled={!canQuickRegister || registering}
-                  className="sm:col-span-2"
-                >
+                <Button type="button" variant="secondary" onClick={handleQuickRegister} disabled={!canQuickRegister || registering} className="sm:col-span-2">
                   {registering ? "Registering…" : "Register Patient"}
                 </Button>
               </div>

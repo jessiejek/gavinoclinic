@@ -111,11 +111,11 @@ export default function AdminCalendarPage() {
   return (
     <AppShell role="admin">
       <div className="space-y-lg">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col gap-md sm:flex-row sm:items-center sm:justify-between">
           <button type="button" onClick={() => setWeekOffset((w) => w - 1)} className="rounded-lg border border-outline-variant px-md py-sm">
             ◀ Prev Week
           </button>
-          <h2 className="text-headline-sm text-on-surface">
+          <h2 className="text-center text-headline-sm text-on-surface">
             {formatShort(weekStart)} - {formatShort(weekEnd)}, {weekEnd.getFullYear()}
           </h2>
           <button type="button" onClick={() => setWeekOffset((w) => w + 1)} className="rounded-lg border border-outline-variant px-md py-sm">

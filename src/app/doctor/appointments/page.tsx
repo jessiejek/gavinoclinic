@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
@@ -21,7 +21,6 @@ interface AppointmentRow {
 // Stitch appointments_list_doctor. Retiring mockBookings per
 // Implementation-Phases/06-booking-flow.md.
 export default function DoctorAppointmentsPage() {
-  const router = useRouter();
   const { session } = useSession();
   const meDoctorId = session?.staffId ?? "";
   const [bookings, setBookings] = useState<AppointmentRow[]>([]);
@@ -82,16 +81,43 @@ export default function DoctorAppointmentsPage() {
               align: "right",
               render: (r) =>
                 ["CheckedIn", "InProgress"].includes(r.status) ? (
-                  <Button onClick={() => router.push(`/doctor/consultation/${r.id}`)}>Start Consultation</Button>
+                  <Link href={`/doctor/consultation/${r.id}`}>
+                    <Button>Start Consultation</Button>
+                  </Link>
                 ) : (
-                  <Button variant="secondary" onClick={() => router.push(`/doctor/appointments/${r.id}`)}>
-                    View
-                  </Button>
+                  <Link href={`/doctor/appointments/${r.id}`}>
+                    <Button variant="secondary">View</Button>
+                  </Link>
                 ),
             },
           ]}
           rows={rows}
           rowKey={(r) => r.id}
+          renderMobileCard={(r) => (
+            <div className="space-y-sm">
+              <div className="flex items-start justify-between gap-md">
+                <div>
+                  <p className="text-body-md font-medium text-on-surface">{r.serviceNames.join(", ") || "Appointment"}</p>
+                  <p className="text-label-sm text-on-surface-variant">
+                    {r.slotStartTime} · Q#{r.queueNumber ?? "—"}
+                  </p>
+                </div>
+                <StatusPill status={r.status} />
+              </div>
+              <StatusPill status={r.paymentStatus} />
+              {["CheckedIn", "InProgress"].includes(r.status) ? (
+                <Link href={`/doctor/consultation/${r.id}`} className="block">
+                  <Button className="w-full">Start Consultation</Button>
+                </Link>
+              ) : (
+                <Link href={`/doctor/appointments/${r.id}`} className="block">
+                  <Button variant="secondary" className="w-full">
+                    View
+                  </Button>
+                </Link>
+              )}
+            </div>
+          )}
         />
       </div>
     </AppShell>

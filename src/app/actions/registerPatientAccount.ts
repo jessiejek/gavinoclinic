@@ -28,14 +28,14 @@ export async function registerPatientAccount(input: RegisterPatientInput): Promi
   } = await supabase.auth.getUser();
   if (!user) return { success: false, error: "Not signed in." };
 
-  const email = input.email.trim().toLowerCase();
+  const email = (input.email ?? "").trim().toLowerCase();
   if (user.email && user.email.toLowerCase() !== email) {
     return { success: false, error: "Email does not match the signed-in account." };
   }
 
-  const firstName = input.firstName.trim();
-  const lastName = input.lastName.trim();
-  const contactNumber = input.contactNumber.trim();
+  const firstName = (input.firstName ?? "").trim();
+  const lastName = (input.lastName ?? "").trim();
+  const contactNumber = (input.contactNumber ?? "").trim();
   if (!firstName || !lastName || !input.dateOfBirth || !input.sex || !contactNumber || !email) {
     return { success: false, error: "Please fill in all required fields." };
   }

@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { StatCard } from "@/components/ui/Card";
 import { StatusPill } from "@/components/ui/StatusPill";
@@ -26,7 +25,6 @@ interface QueueRow {
 // actually scheduled today — fixed to a real query scoped to today's date,
 // matching the pattern already used by doctor/dashboard.
 export default function StaffDashboardPage() {
-  const router = useRouter();
   const [loaded, setLoaded] = useState(false);
   const [bookings, setBookings] = useState<QueueRow[]>([]);
 
@@ -114,7 +112,7 @@ export default function StaffDashboardPage() {
             variant="warning"
             message={`${readyForPayment.length} payment(s) ready for collection.`}
             actionLabel="Go to Queue"
-            onAction={() => router.push("/staff/payments")}
+            actionHref="/staff/payments"
           />
         )}
 
@@ -122,7 +120,29 @@ export default function StaffDashboardPage() {
           <div className="border-b border-outline-variant px-lg py-md">
             <h3 className="text-headline-sm text-on-surface">Today&apos;s Queue</h3>
           </div>
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-outline-variant/30 sm:hidden">
+            {todaysQueue.length === 0 ? (
+              <p className="px-lg py-xl text-center text-body-md text-on-surface-variant">No patients in today&apos;s queue.</p>
+            ) : (
+              todaysQueue.map((b) => (
+                <div key={b.id} className="space-y-sm p-lg">
+                  <div className="flex items-start justify-between gap-md">
+                    <div>
+                      <p className="text-body-md font-medium text-on-surface">{b.patientName}</p>
+                      <p className="text-label-sm text-on-surface-variant">
+                        {b.doctorName} · {b.slotStartTime} · Q#{b.queueNumber ?? "—"}
+                      </p>
+                    </div>
+                    <StatusPill status={b.status} />
+                  </div>
+                  <Button variant="secondary" className="w-full" onClick={() => toggleCheckIn(b.id, b.status)}>
+                    {b.status === "Confirmed" ? "Check In" : "Undo Check-In"}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="hidden overflow-x-auto sm:block">
             <table className="w-full">
               <thead>
                 <tr className="bg-surface-container-low text-left text-label-md text-on-surface-variant">

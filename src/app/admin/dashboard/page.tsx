@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { StatCard } from "@/components/ui/Card";
 import { DataTable } from "@/components/ui/DataTable";
@@ -29,7 +28,6 @@ interface DoctorLoad {
 // v_unpaid_completed_visits/v_pending_follow_ups views for the aggregate
 // stats they were purpose-built for.
 export default function AdminDashboardPage() {
-  const router = useRouter();
   const [loaded, setLoaded] = useState(false);
   const [todaysCount, setTodaysCount] = useState(0);
   const [monthlyCount, setMonthlyCount] = useState(0);
@@ -137,7 +135,7 @@ export default function AdminDashboardPage() {
       <div className="space-y-xl">
         <h2 className="text-headline-lg text-on-surface">Admin Dashboard</h2>
 
-        <div className="grid grid-cols-2 gap-lg md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-lg sm:grid-cols-2 md:grid-cols-4">
           <StatCard icon="event_note" value={todaysCount} label="Today's Appointments" />
           <StatCard icon="calendar_month" value={monthlyCount} label="Monthly Appointments" />
           <StatCard icon="payments" value={`₱${revenueToday.toLocaleString()}`} label="Revenue Today" />
@@ -178,7 +176,19 @@ export default function AdminDashboardPage() {
           ]}
           rows={recentBookings}
           rowKey={(r) => r.id}
-          onRowClick={(r) => router.push(`/admin/bookings/${r.id}`)}
+          rowHref={(r) => `/admin/bookings/${r.id}`}
+          renderMobileCard={(r) => (
+            <div className="space-y-xs">
+              <div className="flex items-center justify-between gap-md">
+                <p className="text-body-md font-medium text-on-surface">{r.patientName}</p>
+                <StatusPill status={r.status} />
+              </div>
+              <p className="text-label-md text-on-surface-variant">{r.doctorName}</p>
+              <p className="text-label-sm text-on-surface-variant">
+                {r.slotStartTime} · Q#{r.queueNumber ?? "—"}
+              </p>
+            </div>
+          )}
         />
       </div>
     </AppShell>

@@ -41,6 +41,10 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [cancelOpen, setCancelOpen] = useState(false);
   const [proofOpen, setProofOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [referenceNumber, setReferenceNumber] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState("");
 
   useEffect(() => {
     // Ownership gate: only load once we know who the patient is, and only
@@ -48,13 +52,14 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
     // scoping by doctor_id). Without this, any authenticated patient who
     // guessed a booking UUID could read another patient's visit details.
     if (!session?.patientId) return;
+    const patientId = session.patientId;
     async function load() {
       const supabase = createClient();
       const bookingRes = await supabase
         .from("bookings")
         .select("*, doctors(staff_accounts(full_name))")
         .eq("booking_id", id)
-        .eq("patient_id", session!.patientId)
+        .eq("patient_id", patientId)
         .maybeSingle();
       if (!bookingRes.data) {
         setBooking(null);
@@ -98,6 +103,61 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         <p className="text-body-md text-on-surface-variant">Loading booking…</p>
       </AppShell>
     );
+  }
+
+  async function handleCancel() {
+    setActionError("");
+    setSubmitting(true);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from("bookings")
+      .update({
+        status: "Cancelled",
+        cancellation_reason: cancelReason.trim() || null,
+      })
+      .eq("booking_id", id)
+      .eq("patient_id", session!.patientId!);
+    setSubmitting(false);
+    if (error) {
+      setActionError(error.message);
+      return;
+    }
+    setBooking((prev) => (prev ? { ...prev, status: "Cancelled" } : prev));
+    setCancelOpen(false);
+    setCancelReason("");
+  }
+
+  async function handleSubmitProof() {
+    if (!referenceNumber.trim()) {
+      setActionError("Reference number is required.");
+      return;
+    }
+    setActionError("");
+    setSubmitting(true);
+    const supabase = createClient();
+    const [{ error: bookingError }, { error: paymentError }] = await Promise.all([
+      supabase
+        .from("bookings")
+        .update({
+          status: "ProofSubmitted",
+          proof_type: "ReferenceNumber",
+          proof_value: referenceNumber.trim(),
+        })
+        .eq("booking_id", id)
+        .eq("patient_id", session!.patientId!),
+      supabase
+        .from("payments")
+        .update({ reference_number: referenceNumber.trim() })
+        .eq("booking_id", id),
+    ]);
+    setSubmitting(false);
+    if (bookingError || paymentError) {
+      setActionError(bookingError?.message ?? paymentError?.message ?? "Could not submit payment proof.");
+      return;
+    }
+    setBooking((prev) => (prev ? { ...prev, status: "ProofSubmitted" } : prev));
+    setProofOpen(false);
+    setReferenceNumber("");
   }
 
   const isClosed = ["Cancelled", "NoShow", "Expired"].includes(booking.status);
@@ -195,7 +255,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         )}
 
         {!isClosed && (
-          <div className="flex gap-lg text-label-md text-primary">
+          <div className="flex flex-col gap-sm text-label-md text-primary sm:flex-row sm:gap-lg">
             <Link href="/patient/documents" className="hover:underline">
               Jump to My Documents
             </Link>
@@ -205,7 +265,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           </div>
         )}
         {isClosed && (
-          <div className="flex gap-lg text-label-md text-primary">
+          <div className="flex flex-col gap-sm text-label-md text-primary sm:flex-row sm:gap-lg">
             <Link href="/patient/documents" className="hover:underline">
               My Documents
             </Link>
@@ -218,21 +278,36 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
 
       <Modal
         isOpen={cancelOpen}
-        onClose={() => setCancelOpen(false)}
+        onClose={() => {
+          setCancelOpen(false);
+          setCancelReason("");
+          setActionError("");
+        }}
         title="Cancel Booking"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setCancelOpen(false)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setCancelOpen(false);
+                setCancelReason("");
+                setActionError("");
+              }}
+              disabled={submitting}
+            >
               Keep Booking
             </Button>
-            <Button variant="danger" onClick={() => setCancelOpen(false)}>
-              Confirm Cancel
+            <Button variant="danger" onClick={handleCancel} disabled={submitting}>
+              {submitting ? "Cancelling..." : "Confirm Cancel"}
             </Button>
           </>
         }
       >
         <p className="mb-md text-body-md text-on-surface-variant">Are you sure you want to cancel this booking?</p>
+        {actionError && <p className="mb-md rounded-lg bg-error-container px-md py-sm text-body-sm text-on-error-container">{actionError}</p>}
         <textarea
+          value={cancelReason}
+          onChange={(e) => setCancelReason(e.target.value)}
           placeholder="Reason (optional)"
           className="w-full rounded-lg border border-outline-variant p-md text-body-md"
           rows={3}
@@ -241,21 +316,41 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
 
       <Modal
         isOpen={proofOpen}
-        onClose={() => setProofOpen(false)}
+        onClose={() => {
+          setProofOpen(false);
+          setReferenceNumber("");
+          setActionError("");
+        }}
         title="Submit Payment Proof"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setProofOpen(false)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setProofOpen(false);
+                setReferenceNumber("");
+                setActionError("");
+              }}
+              disabled={submitting}
+            >
               Cancel
             </Button>
-            <Button onClick={() => setProofOpen(false)}>Submit</Button>
+            <Button onClick={handleSubmitProof} disabled={submitting || !referenceNumber.trim()}>
+              {submitting ? "Submitting..." : "Submit"}
+            </Button>
           </>
         }
       >
         <div className="space-y-md">
-          <input placeholder="Reference Number" className="w-full rounded-lg border border-outline-variant px-md py-md" />
+          {actionError && <p className="rounded-lg bg-error-container px-md py-sm text-body-sm text-on-error-container">{actionError}</p>}
+          <input
+            value={referenceNumber}
+            onChange={(e) => setReferenceNumber(e.target.value)}
+            placeholder="Reference Number"
+            className="w-full rounded-lg border border-outline-variant px-md py-md"
+          />
           <div className="rounded-lg border border-dashed border-outline-variant p-lg text-center text-body-md text-on-surface-variant">
-            Drop a screenshot here
+            Screenshot upload comes in Phase 6 (Storage). Reference number is enough for now.
           </div>
         </div>
       </Modal>

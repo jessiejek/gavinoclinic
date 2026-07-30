@@ -9,11 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
-import type { Database } from "@/data/supabase-types";
-
-type BookingServiceJoin = {
-  services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null;
-};
+import { one, serviceNames } from "@/lib/one";
 
 interface BookingRow {
   id: string;
@@ -48,52 +44,53 @@ export default function PatientDashboardPage() {
   const { session } = useSession();
   const [loaded, setLoaded] = useState(false);
   const [firstName, setFirstName] = useState("");
+  const [patientEmail, setPatientEmail] = useState("");
   const [isEmailVerified, setIsEmailVerified] = useState(true);
   const [consentedAt, setConsentedAt] = useState<string | null>(null);
   const [bookings, setBookings] = useState<BookingRow[]>([]);
   const [prescriptionCount, setPrescriptionCount] = useState(0);
   const [recentItems, setRecentItems] = useState<RecentItem[]>([]);
   const [doctors, setDoctors] = useState<DoctorCard[]>([]);
+  const [bannerToast, setBannerToast] = useState<{ variant: "success" | "error"; message: string } | null>(null);
 
   useEffect(() => {
     if (!session?.patientId) return;
+    const patientId = session.patientId;
     async function load() {
       const supabase = createClient();
       const [patientRes, bookingsRes, rxRes, consultRes, doctorsRes, ratingsRes] = await Promise.all([
-        supabase.from("patients").select("first_name, is_email_verified, consented_at").eq("patient_id", session!.patientId).single(),
+        supabase.from("patients").select("first_name, email, is_email_verified, consented_at").eq("patient_id", patientId).single(),
         supabase
           .from("bookings")
           .select("*, doctors(staff_accounts(full_name)), booking_services(services(name)), payments(status)")
-          .eq("patient_id", session!.patientId),
+          .eq("patient_id", patientId),
         supabase
           .from("prescription_groups")
           .select("group_id, created_at, prescription_line_items(generic_name), bookings(doctors(staff_accounts(full_name)))")
-          .eq("patient_id", session!.patientId),
+          .eq("patient_id", patientId),
         supabase
           .from("consultations")
           .select("chief_complaint, doctors(staff_accounts(full_name)), bookings(appointment_date)")
-          .eq("patient_id", session!.patientId),
+          .eq("patient_id", patientId),
         supabase.from("doctors").select("*, staff_accounts(full_name, status)").limit(6),
         supabase.from("v_doctor_ratings").select("*"),
       ]);
 
       if (patientRes.data) {
         setFirstName(patientRes.data.first_name);
+        setPatientEmail(patientRes.data.email);
         setIsEmailVerified(patientRes.data.is_email_verified);
         setConsentedAt(patientRes.data.consented_at);
       }
 
       const mappedBookings: BookingRow[] = (bookingsRes.data ?? []).map((b) => {
-        const doctor = Array.isArray(b.doctors) ? b.doctors[0] : b.doctors;
-        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
-        const payment = Array.isArray(b.payments) ? b.payments[0] : b.payments;
+        const doctor = one(b.doctors);
+        const staff = one(doctor?.staff_accounts);
+        const payment = one(b.payments);
         return {
           id: b.booking_id,
           doctorName: staff?.full_name ?? "",
-          serviceNames: (b.booking_services ?? []).map((bs: BookingServiceJoin) => {
-            const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
-            return svc?.name ?? "";
-          }),
+          serviceNames: serviceNames(b.booking_services),
           appointmentDate: b.appointment_date,
           slotStartTime: b.slot_start_time.slice(0, 5),
           status: b.status,
@@ -104,16 +101,16 @@ export default function PatientDashboardPage() {
       setPrescriptionCount(rxRes.data?.length ?? 0);
 
       const recordItems: RecentItem[] = (consultRes.data ?? []).map((c) => {
-        const doctor = Array.isArray(c.doctors) ? c.doctors[0] : c.doctors;
-        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
-        const booking = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
+        const doctor = one(c.doctors);
+        const staff = one(doctor?.staff_accounts);
+        const booking = one(c.bookings);
         const date = booking?.appointment_date ?? "";
         return { kind: "record" as const, date, title: c.chief_complaint ?? "", subtitle: `${staff?.full_name ?? ""} • ${date}` };
       });
       const rxItems: RecentItem[] = (rxRes.data ?? []).map((g) => {
-        const booking = Array.isArray(g.bookings) ? g.bookings[0] : g.bookings;
-        const doctor = booking ? (Array.isArray(booking.doctors) ? booking.doctors[0] : booking.doctors) : undefined;
-        const staff = doctor ? (Array.isArray(doctor.staff_accounts) ? doctor.staff_accounts[0] : doctor.staff_accounts) : undefined;
+        const booking = one(g.bookings);
+        const doctor = one(booking?.doctors);
+        const staff = one(doctor?.staff_accounts);
         const date = g.created_at.slice(0, 10);
         return {
           kind: "prescription" as const,
@@ -127,10 +124,10 @@ export default function PatientDashboardPage() {
       const ratingByDoctor = new Map((ratingsRes.data ?? []).map((r) => [r.doctor_id, r]));
       setDoctors(
         (doctorsRes.data ?? [])
-          .filter((d) => d.staff_accounts?.status !== "Inactive")
+          .filter((d) => one(d.staff_accounts)?.status !== "Inactive")
           .map((d) => ({
             id: d.doctor_id,
-            name: d.staff_accounts?.full_name ?? "",
+            name: one(d.staff_accounts)?.full_name ?? "",
             specialization: d.specialization,
             rating: ratingByDoctor.get(d.doctor_id)?.average_rating ?? 0,
             reviewCount: ratingByDoctor.get(d.doctor_id)?.review_count ?? 0,
@@ -155,15 +152,38 @@ export default function PatientDashboardPage() {
   const completed = bookings.filter((b) => b.status === "Completed" && b.paymentStatus === "Paid");
   const nextBooking = upcoming[0];
 
+  async function handleResendVerification() {
+    if (!patientEmail) {
+      setBannerToast({ variant: "error", message: "No email on file for this account." });
+      return;
+    }
+    const supabase = createClient();
+    const { error } = await supabase.auth.resend({ type: "signup", email: patientEmail });
+    if (error) {
+      setBannerToast({ variant: "error", message: error.message });
+      return;
+    }
+    setBannerToast({ variant: "success", message: "Verification email sent. Check your inbox." });
+  }
+
   return (
     <AppShell role="patient">
       <div className="space-y-xl">
         <div className="space-y-sm">
+          {bannerToast && (
+            <Toast
+              key={bannerToast.message}
+              variant={bannerToast.variant}
+              message={bannerToast.message}
+              dismissible
+            />
+          )}
           {!isEmailVerified && (
             <Toast
               variant="warning"
               message="Please verify your email address to ensure full access to your medical records."
               actionLabel="Resend Verification Email"
+              onAction={handleResendVerification}
             />
           )}
           {!consentedAt && (
@@ -171,6 +191,7 @@ export default function PatientDashboardPage() {
               variant="warning"
               message="Your privacy consent needs review to comply with updated healthcare regulations."
               actionLabel="Review Now"
+              actionHref="/patient/privacy-consent"
             />
           )}
         </div>
@@ -244,7 +265,7 @@ export default function PatientDashboardPage() {
                 {doctors.map((doc) => (
                   <div
                     key={doc.id}
-                    className="flex min-w-[280px] flex-col items-center rounded-xl border border-outline-variant bg-surface-container-lowest p-md text-center"
+                    className="flex min-w-[240px] flex-col items-center rounded-xl border border-outline-variant bg-surface-container-lowest p-md text-center sm:min-w-[280px]"
                   >
                     <div className="mb-md flex h-20 w-20 items-center justify-center rounded-full border-2 border-primary-fixed bg-surface-container-high">
                       <Icon name="person" className="text-[32px] text-on-surface-variant" />

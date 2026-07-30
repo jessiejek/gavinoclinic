@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { BookingTimeline } from "@/components/ui/BookingTimeline";
 import { createClient } from "@/lib/supabase/client";
+import { printHtml, escapeHtml } from "@/lib/print";
 
 const TIMELINE = ["Pending", "ProofSubmitted", "Confirmed", "Completed"];
 
@@ -47,7 +48,6 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
   const [reasonModal, setReasonModal] = useState<"confirm" | "reject" | "cancel" | null>(null);
   const [waiveOpen, setWaiveOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
-  const [receiptOpen, setReceiptOpen] = useState(false);
   const [reasonText, setReasonText] = useState("");
   const [refundAmount, setRefundAmount] = useState("");
 
@@ -218,10 +218,44 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
           )}
           {booking.status === "Completed" && (
             <>
-              <Button variant="secondary" onClick={() => setReceiptOpen(true)}>Print Receipt</Button>
-              <Button variant="secondary" disabled>
-                Download Visit Summary
-                <span className="ml-xs rounded bg-surface-container-high px-1 text-[10px]">Coming soon</span>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  printHtml(
+                    `Receipt ${booking.orNumber ?? booking.id}`,
+                    `<h1>Official Receipt</h1>
+                     <p class="meta">${escapeHtml(booking.orNumber ?? "—")}</p>
+                     <div class="card">
+                       <p><strong>Patient:</strong> ${escapeHtml(booking.patientName)}</p>
+                       <p><strong>Doctor:</strong> ${escapeHtml(booking.doctorName)}</p>
+                       <p><strong>Services:</strong> ${escapeHtml(booking.serviceNames.join(", "))}</p>
+                       <p><strong>Date:</strong> ${escapeHtml(booking.appointmentDate)}</p>
+                       <p><strong>Amount:</strong> ₱${escapeHtml(String(booking.amountDue))}</p>
+                       <p><strong>Payment:</strong> ${escapeHtml(booking.paymentStatus)}</p>
+                     </div>`,
+                  );
+                }}
+              >
+                Print Receipt
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  printHtml(
+                    `Visit Summary ${booking.id}`,
+                    `<h1>Visit Summary</h1>
+                     <p class="meta">${escapeHtml(booking.appointmentDate)} · ${escapeHtml(booking.status)}</p>
+                     <div class="card">
+                       <p><strong>Patient:</strong> ${escapeHtml(booking.patientName)} (${escapeHtml(booking.patientCode)})</p>
+                       <p><strong>Doctor:</strong> ${escapeHtml(booking.doctorName)} — ${escapeHtml(booking.doctorSpecialization)}</p>
+                       <p><strong>Services:</strong> ${escapeHtml(booking.serviceNames.join(", "))}</p>
+                       <p><strong>Amount due:</strong> ₱${escapeHtml(String(booking.amountDue))}</p>
+                       <p><strong>Payment:</strong> ${escapeHtml(booking.paymentStatus)}${booking.orNumber ? ` · ${escapeHtml(booking.orNumber)}` : ""}</p>
+                     </div>`,
+                  );
+                }}
+              >
+                Print Visit Summary
               </Button>
             </>
           )}
@@ -332,19 +366,6 @@ export default function AdminBookingDetailPage({ params }: { params: Promise<{ i
             onChange={(e) => setRefundAmount(e.target.value)}
             className="w-full rounded-lg border border-outline-variant px-md py-sm"
           />
-        </div>
-      </Modal>
-
-      <Modal isOpen={receiptOpen} onClose={() => setReceiptOpen(false)} title="Receipt" footer={<Button onClick={() => setReceiptOpen(false)}>Close</Button>}>
-        <div className="space-y-sm text-body-md">
-          <p className="text-center text-headline-sm text-on-surface">{booking.orNumber ?? "—"}</p>
-          <div className="border-t border-outline-variant pt-sm">
-            <InfoField label="Patient" value={booking.patientName} />
-            <InfoField label="Doctor" value={booking.doctorName} />
-            <InfoField label="Services" value={booking.serviceNames.join(", ")} />
-            <InfoField label="Date" value={booking.appointmentDate} />
-            <InfoField label="Amount" value={`₱${booking.amountDue}`} />
-          </div>
         </div>
       </Modal>
     </AppShell>

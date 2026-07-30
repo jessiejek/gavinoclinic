@@ -8,7 +8,6 @@ import { Icon } from "@/components/ui/Icon";
 import { createDoctor } from "@/app/actions/createDoctor";
 import { createClient } from "@/lib/supabase/client";
 import { DAYS, dayNameToIndex } from "@/lib/days";
-import { mockServices } from "@/data/mock";
 import type { Doctor, DoctorScheduleDay, ManagedService } from "@/data/types";
 
 function defaultSchedule(): DoctorScheduleDay[] {
@@ -40,11 +39,8 @@ export function DoctorForm({ mode, doctor }: DoctorFormProps) {
   const [bio, setBio] = useState(doctor?.bio ?? "");
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(doctor?.services.map((s) => s.id) ?? []);
   const [schedule, setSchedule] = useState<DoctorScheduleDay[]>(doctor?.schedule ?? defaultSchedule());
-  // Assign to Services now writes to the real doctor_services junction, so
-  // it needs the real services catalog (Implementation-Phases/03-reference-clinic-data.md
-  // already migrated admin/services off mockServices — this form fell behind
-  // until now), not the mock one.
-  const [services, setServices] = useState<ManagedService[]>(mockServices);
+  // Assign to Services writes to doctor_services — load the real services catalog.
+  const [services, setServices] = useState<ManagedService[]>([]);
   useEffect(() => {
     async function load() {
       const supabase = createClient();

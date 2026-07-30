@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
+import { printHtml, escapeHtml } from "@/lib/print";
 import type { Database } from "@/data/supabase-types";
 
 type DbLineItem = Database["public"]["Tables"]["prescription_line_items"]["Row"];
@@ -36,12 +37,13 @@ export default function PrescriptionsPage() {
 
   useEffect(() => {
     if (!session?.patientId) return;
+    const patientId = session.patientId;
     async function load() {
       const supabase = createClient();
       const { data } = await supabase
         .from("prescription_groups")
         .select("*, prescription_line_items(*), bookings(appointment_date, doctors(staff_accounts(full_name)))")
-        .eq("patient_id", session!.patientId);
+        .eq("patient_id", patientId);
       const mapped: PrescriptionGroupRow[] = (data ?? []).map((g) => {
         const booking = Array.isArray(g.bookings) ? g.bookings[0] : g.bookings;
         const doctor = booking ? (Array.isArray(booking.doctors) ? booking.doctors[0] : booking.doctors) : undefined;
@@ -70,6 +72,21 @@ export default function PrescriptionsPage() {
     `${g.doctorName} ${g.createdAt} ${g.items.map((i) => i.genericName).join(" ")}`.toLowerCase().includes(search.toLowerCase()),
   );
 
+  function printGroup(group: PrescriptionGroupRow) {
+    const items = group.items
+      .map(
+        (item, i) =>
+          `<p><strong>${i + 1}. ${escapeHtml(item.genericName)} #${escapeHtml(item.quantity)}</strong><br/>Sig. ${escapeHtml(item.dosage)} ${escapeHtml(item.instruction)}</p>`,
+      )
+      .join("");
+    printHtml(
+      `Prescription ${group.createdAt}`,
+      `<h1>Prescription</h1>
+       <p class="meta">${escapeHtml(group.createdAt)} · ${escapeHtml(group.doctorName || "—")}</p>
+       <div class="card">${items || "<p class='muted'>No medicines listed.</p>"}</div>`,
+    );
+  }
+
   return (
     <AppShell role="patient">
       <div className="space-y-lg">
@@ -92,8 +109,14 @@ export default function PrescriptionsPage() {
                     <p className="text-headline-sm text-on-surface">{group.createdAt}</p>
                     <p className="text-label-md text-on-surface-variant">{group.doctorName || "—"}</p>
                   </div>
-                  <button type="button" className="text-primary" aria-label="Print prescription">
-                    <Icon name="download" />
+                  <button
+                    type="button"
+                    onClick={() => printGroup(group)}
+                    aria-label="Print prescription"
+                    className="text-primary"
+                    title="Print"
+                  >
+                    <Icon name="print" />
                   </button>
                 </div>
                 <div className="mt-md space-y-sm">

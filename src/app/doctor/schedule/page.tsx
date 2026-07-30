@@ -11,7 +11,6 @@ import { Icon } from "@/components/ui/Icon";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
 import { DAYS, dayNameToIndex, indexToDayName } from "@/lib/days";
-import { mockBookings } from "@/data/mock";
 import type { DoctorScheduleDay } from "@/data/types";
 
 function defaultSchedule(): DoctorScheduleDay[] {
@@ -55,6 +54,8 @@ function ScheduleEditor({ doctorId }: { doctorId: string }) {
   const [dailyPatientLimit, setDailyPatientLimit] = useState("");
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
   const [addingDate, setAddingDate] = useState<{ date: string; reason: string } | null>(null);
+  const [affectedCount, setAffectedCount] = useState(0);
+  const [affectedLoading, setAffectedLoading] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [error, setError] = useState("");
 
@@ -88,6 +89,36 @@ function ScheduleEditor({ doctorId }: { doctorId: string }) {
     }
     load();
   }, [doctorId]);
+
+  // Count this doctor's non-cancelled bookings on the date being blocked
+  // (Addendum D12 interim warning — remaining.md A.4).
+  useEffect(() => {
+    const date = addingDate?.date;
+    if (!date) {
+      setAffectedCount(0);
+      setAffectedLoading(false);
+      return;
+    }
+    let cancelled = false;
+    async function countAffected() {
+      setAffectedLoading(true);
+      const supabase = createClient();
+      const { count } = await supabase
+        .from("bookings")
+        .select("*", { count: "exact", head: true })
+        .eq("doctor_id", doctorId)
+        .eq("appointment_date", date)
+        .neq("status", "Cancelled");
+      if (!cancelled) {
+        setAffectedCount(count ?? 0);
+        setAffectedLoading(false);
+      }
+    }
+    countAffected();
+    return () => {
+      cancelled = true;
+    };
+  }, [addingDate?.date, doctorId]);
 
   function toggleDay(day: string) {
     setSchedule((prev) => prev.map((d) => (d.day === day ? { ...d, isActive: !d.isActive } : d)));
@@ -151,8 +182,6 @@ function ScheduleEditor({ doctorId }: { doctorId: string }) {
     await supabase.from("doctor_blocked_dates").delete().eq("id", id);
     setBlockedDates((prev) => prev.filter((b) => b.id !== id));
   }
-
-  const affectedCount = mockBookings.length; // mock stand-in for a real date-scoped count
 
   if (!loaded) {
     return (
@@ -270,10 +299,17 @@ function ScheduleEditor({ doctorId }: { doctorId: string }) {
             onChange={(e) => setAddingDate((prev) => (prev ? { ...prev, reason: e.target.value } : prev))}
             className="w-full rounded-lg border border-outline-variant px-md py-sm"
           />
-          <p className="rounded-lg bg-amber-50 px-md py-sm text-label-md text-amber-700">
-            {affectedCount} patients are booked on this date. Blocking will not automatically notify or reschedule
-            them — Staff will need to follow up.
-          </p>
+          {addingDate?.date ? (
+            <p className="rounded-lg bg-amber-50 px-md py-sm text-label-md text-amber-700">
+              {affectedLoading
+                ? "Checking bookings on this date…"
+                : `${affectedCount} patient${affectedCount === 1 ? "" : "s"} booked on this date (excluding cancelled). Blocking will not automatically notify or reschedule them — Staff will need to follow up.`}
+            </p>
+          ) : (
+            <p className="rounded-lg bg-surface-container-low px-md py-sm text-label-md text-on-surface-variant">
+              Pick a date to see how many existing bookings would be affected.
+            </p>
+          )}
         </div>
       </Modal>
     </AppShell>

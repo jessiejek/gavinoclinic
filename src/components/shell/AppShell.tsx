@@ -45,8 +45,8 @@ export function AppShell({ role, roleBadge, children }: AppShellProps) {
 
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
         <Topbar onMenuClick={() => setMobileNavOpen(true)} roleBadge={roleBadge} />
-        <main className="flex-1 bg-background p-lg">
-          <div className="mx-auto w-full max-w-content">{children}</div>
+        <main className="flex-1 bg-background p-md sm:p-lg">
+          <div className="mx-auto w-full max-w-content min-w-0">{children}</div>
         </main>
       </div>
     </div>

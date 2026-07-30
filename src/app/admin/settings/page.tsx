@@ -7,8 +7,7 @@ import { Tabs } from "@/components/ui/Tabs";
 import { Button } from "@/components/ui/Button";
 import { Toast } from "@/components/ui/Toast";
 import { createClient } from "@/lib/supabase/client";
-import { dayNameToIndex, indexToDayName } from "@/lib/days";
-import { mockSettings, mockOperatingHours } from "@/data/mock";
+import { DAYS, dayNameToIndex, indexToDayName } from "@/lib/days";
 import type { ClinicSettings, OperatingHours } from "@/data/types";
 
 const TABS = [
@@ -24,14 +23,31 @@ const TABS = [
 // tendered); defaultPaymentMode's own "Online" option covers that concept.
 const PAYMENT_METHODS = ["Cash", "GCash", "Maya", "BankTransfer"];
 
+const EMPTY_SETTINGS: ClinicSettings = {
+  clinicName: "",
+  address: "",
+  defaultPaymentMode: "PayAtClinic",
+  acceptedPaymentMethods: [],
+  consentVersion: 1,
+};
+
+function defaultHours(): OperatingHours[] {
+  return DAYS.map((day) => ({
+    day,
+    isClosed: day === "Sun",
+    openTime: day === "Sun" ? "" : "08:00",
+    closeTime: day === "Sun" ? "" : "17:00",
+  }));
+}
+
 // Stitch system_settings_admin — 5 tabs. Previously had zero wired state at
 // all (every field was defaultValue-only) — found during the app-wide
 // decorative-input sweep.
 export default function AdminSettingsPage() {
   const [tab, setTab] = useState("general");
   const [bumpConfirmOpen, setBumpConfirmOpen] = useState(false);
-  const [settings, setSettings] = useState<ClinicSettings>(mockSettings);
-  const [hours, setHours] = useState<OperatingHours[]>(mockOperatingHours);
+  const [settings, setSettings] = useState<ClinicSettings>(EMPTY_SETTINGS);
+  const [hours, setHours] = useState<OperatingHours[]>(defaultHours);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -192,8 +208,8 @@ export default function AdminSettingsPage() {
         {loaded && tab === "hours" && (
           <div className="space-y-sm">
             {hours.map((h, i) => (
-              <div key={h.day} className="flex items-center gap-md">
-                <span className="w-16 text-body-md">{h.day}</span>
+              <div key={h.day} className="flex flex-wrap items-center gap-sm sm:gap-md">
+                <span className="w-16 shrink-0 text-body-md">{h.day}</span>
                 <input
                   type="time"
                   value={h.openTime}
@@ -209,7 +225,7 @@ export default function AdminSettingsPage() {
                   onChange={(e) => updateHour(i, { closeTime: e.target.value })}
                   className="rounded-lg border border-outline-variant px-md py-xs disabled:opacity-50"
                 />
-                <label className="ml-auto flex items-center gap-sm text-label-md text-on-surface-variant">
+                <label className="flex items-center gap-sm text-label-md text-on-surface-variant sm:ml-auto">
                   <input
                     type="checkbox"
                     checked={h.isClosed}

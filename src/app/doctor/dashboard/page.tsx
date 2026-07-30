@@ -8,9 +8,7 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
-import type { Database } from "@/data/supabase-types";
-
-type DbBookingService = { services: Database["public"]["Tables"]["services"]["Row"] | Database["public"]["Tables"]["services"]["Row"][] | null };
+import { one, serviceNames } from "@/lib/one";
 
 type DayStatus = "Available" | "RunningLate" | "UnavailableToday";
 
@@ -51,15 +49,12 @@ export default function DoctorDashboardPage() {
       setDayStatus((statusRes.data?.status as DayStatus) ?? "Available");
       const rows: QueueRow[] = (bookingsRes.data ?? [])
         .map((b) => {
-          const patient = Array.isArray(b.patients) ? b.patients[0] : b.patients;
+          const patient = one(b.patients);
           return {
             id: b.booking_id,
             patientId: b.patient_id,
             patientName: patient ? `${patient.first_name} ${patient.last_name}` : "",
-            serviceNames: (b.booking_services ?? []).map((bs: DbBookingService) => {
-              const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
-              return svc?.name ?? "";
-            }),
+            serviceNames: serviceNames(b.booking_services),
             slotStartTime: b.slot_start_time.slice(0, 5),
             queueNumber: b.queue_number,
             status: b.status,
@@ -129,7 +124,26 @@ export default function DoctorDashboardPage() {
           <div className="border-b border-outline-variant px-lg py-md">
             <h3 className="text-headline-sm text-on-surface">Today&apos;s Queue</h3>
           </div>
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-outline-variant/30 sm:hidden">
+            {queue.length === 0 ? (
+              <p className="px-lg py-xl text-center text-body-md text-on-surface-variant">No appointments today.</p>
+            ) : (
+              queue.map((b) => (
+                <Link key={b.id} href={`/doctor/appointments/${b.id}`} className="block p-lg active:bg-surface-container-low">
+                  <div className="flex items-start justify-between gap-md">
+                    <div>
+                      <p className="text-body-md font-medium text-on-surface">{b.patientName}</p>
+                      <p className="text-label-sm text-on-surface-variant">
+                        Q#{b.queueNumber ?? "—"} · {b.slotStartTime} · {b.serviceNames.join(", ")}
+                      </p>
+                    </div>
+                    <StatusPill status={b.status} />
+                  </div>
+                </Link>
+              ))
+            )}
+          </div>
+          <div className="hidden overflow-x-auto sm:block">
             <table className="w-full">
               <thead>
                 <tr className="bg-surface-container-low text-left text-label-md text-on-surface-variant">

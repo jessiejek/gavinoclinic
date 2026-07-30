@@ -9,6 +9,7 @@ import { Icon } from "@/components/ui/Icon";
 import { Toast } from "@/components/ui/Toast";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
+import { one } from "@/lib/one";
 
 interface DoctorProfile {
   fullName: string;
@@ -38,9 +39,10 @@ export default function DoctorProfilePage() {
       const supabase = createClient();
       const { data } = await supabase.from("doctors").select("*, staff_accounts(full_name, email)").eq("doctor_id", doctorId).single();
       if (data) {
+        const staff = one(data.staff_accounts);
         setProfile({
-          fullName: data.staff_accounts?.full_name ?? "",
-          email: data.staff_accounts?.email ?? "",
+          fullName: staff?.full_name ?? "",
+          email: staff?.email ?? "",
           specialization: data.specialization,
           bio: data.bio ?? "",
           consultationFee: String(data.consultation_fee),

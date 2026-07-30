@@ -128,6 +128,28 @@ export default function AdminStaffPage() {
           ]}
           rows={staff}
           rowKey={(s) => s.id}
+          renderMobileCard={(s) => (
+            <div className="space-y-sm">
+              <div className="flex items-start justify-between gap-md">
+                <div>
+                  <p className="text-body-md font-medium text-on-surface">{s.fullName}</p>
+                  <p className="text-label-sm text-on-surface-variant">
+                    {s.email} · {s.role}
+                  </p>
+                </div>
+                <StatusPill status={s.status} />
+              </div>
+              {s.status === "Invited" ? (
+                <Button variant="danger" className="w-full" onClick={() => revoke(s.id)}>
+                  Revoke
+                </Button>
+              ) : (
+                <Button variant="secondary" className="w-full" onClick={() => toggleStatus(s.id)}>
+                  {s.status === "Active" ? "Deactivate" : "Activate"}
+                </Button>
+              )}
+            </div>
+          )}
         />
       </div>
     </AppShell>

@@ -7,8 +7,8 @@
 -- See ../Database-Schema-Design.md for the full narrative + reasoning behind
 -- every judgment call referenced in the comments below.
 --
--- Explicitly NOT included here: RLS policies, Supabase project/CLI setup,
--- storage bucket config. Those are later "implementation" work.
+-- Explicitly NOT included here: Supabase project/CLI setup or storage bucket
+-- config (see storage.sql). RLS policies live in rls.sql (remaining.md B.1).
 -- =============================================================================
 
 create extension if not exists pgcrypto;

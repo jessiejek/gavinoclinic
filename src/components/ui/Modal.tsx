@@ -46,7 +46,7 @@ export function Modal({ isOpen, onClose, title, children, footer }: ModalProps) 
         </div>
         <div className="flex-1 overflow-y-auto px-lg py-lg">{children}</div>
         {footer && (
-          <div className="flex justify-end gap-sm border-t border-outline-variant px-lg py-md">
+          <div className="flex flex-col-reverse gap-sm border-t border-outline-variant px-lg py-md sm:flex-row sm:justify-end">
             {footer}
           </div>
         )}

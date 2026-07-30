@@ -69,6 +69,7 @@ import {
   faPrint,
   faCopy,
   faPencil,
+  faUpload,
 } from "@fortawesome/free-solid-svg-icons";
 import { faCircle as faCircleRegular } from "@fortawesome/free-regular-svg-icons";
 
@@ -152,6 +153,7 @@ const ICON_MAP: Record<string, IconDefinition> = {
   print: faPrint,
   copy: faCopy,
   edit: faPencil,
+  upload_file: faUpload,
 };
 
 export interface IconProps {

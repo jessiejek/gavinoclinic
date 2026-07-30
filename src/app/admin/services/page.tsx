@@ -6,7 +6,6 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { createClient } from "@/lib/supabase/client";
-import { mockDoctors } from "@/data/mock";
 import type { ManagedService } from "@/data/types";
 
 const CATEGORIES: ManagedService["category"][] = ["Consultation", "Procedure", "Laboratory", "Diagnostic"];
@@ -16,39 +15,76 @@ const BLANK_FORM = {
   category: CATEGORIES[0],
   description: "",
   price: "",
-  doctorNames: [] as string[],
+  doctorIds: [] as string[],
 };
 
+interface DoctorOption {
+  id: string;
+  name: string;
+  slotDurationMinutes: number;
+}
+
 // Stitch services_catalog — hard delete only, per admin.md §7 (no soft-delete
-// path despite the separate isActive toggle).
+// path despite the separate isActive toggle). Assigned doctors persist via
+// doctor_services (remaining.md A.6).
 export default function AdminServicesPage() {
+  const [loading, setLoading] = useState(true);
   const [services, setServices] = useState<ManagedService[]>([]);
+  const [doctors, setDoctors] = useState<DoctorOption[]>([]);
+  const [assignedDoctorIds, setAssignedDoctorIds] = useState<Record<string, string[]>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null | "new">(null);
-  // admin.md §7: Create/Edit modal was fully decorative (no wired inputs,
-  // Save didn't persist) — found during the field-by-field audit.
   const [form, setForm] = useState(BLANK_FORM);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     async function load() {
       const supabase = createClient();
-      const { data } = await supabase.from("services").select("*").order("category").order("name");
-      if (data) {
-        setServices(
-          data.map((s) => ({
+      const [servicesRes, doctorsRes, linksRes] = await Promise.all([
+        supabase.from("services").select("*").order("category").order("name"),
+        supabase.from("doctors").select("doctor_id, slot_duration_minutes, staff_accounts(full_name, status)"),
+        supabase.from("doctor_services").select("doctor_id, service_id"),
+      ]);
+
+      const doctorOptions: DoctorOption[] = (doctorsRes.data ?? [])
+        .filter((d) => {
+          const staff = Array.isArray(d.staff_accounts) ? d.staff_accounts[0] : d.staff_accounts;
+          return staff?.status !== "Inactive";
+        })
+        .map((d) => {
+          const staff = Array.isArray(d.staff_accounts) ? d.staff_accounts[0] : d.staff_accounts;
+          return {
+            id: d.doctor_id,
+            name: staff?.full_name ?? "",
+            slotDurationMinutes: d.slot_duration_minutes,
+          };
+        });
+      const nameByDoctorId = new Map(doctorOptions.map((d) => [d.id, d.name]));
+
+      const linksByService: Record<string, string[]> = {};
+      for (const link of linksRes.data ?? []) {
+        if (!linksByService[link.service_id]) linksByService[link.service_id] = [];
+        linksByService[link.service_id].push(link.doctor_id);
+      }
+
+      setDoctors(doctorOptions);
+      setAssignedDoctorIds(linksByService);
+      setServices(
+        (servicesRes.data ?? []).map((s) => {
+          const doctorIds = linksByService[s.service_id] ?? [];
+          return {
             id: s.service_id,
             name: s.name,
             category: s.category,
             description: s.description ?? undefined,
             price: Number(s.price),
             isActive: s.is_active,
-            // doctor_services (many-to-many) stays mock-scoped until Phase 5
-            // migrates real doctors — there's no real doctor to join against
-            // yet, so "Assigned Doctors" here is display-only for now.
-            doctorNames: [],
-          })),
-        );
-      }
+            doctorNames: doctorIds.map((id) => nameByDoctorId.get(id) ?? "Unknown").filter(Boolean),
+          };
+        }),
+      );
+      setLoading(false);
     }
     load();
   }, []);
@@ -62,51 +98,127 @@ export default function AdminServicesPage() {
   }
 
   function openNew() {
+    setSaveError("");
     setForm(BLANK_FORM);
     setEditingId("new");
   }
 
   function openEdit(s: ManagedService) {
-    setForm({ name: s.name, category: s.category, description: s.description ?? "", price: String(s.price), doctorNames: s.doctorNames });
+    setSaveError("");
+    setForm({
+      name: s.name,
+      category: s.category,
+      description: s.description ?? "",
+      price: String(s.price),
+      doctorIds: assignedDoctorIds[s.id] ?? [],
+    });
     setEditingId(s.id);
   }
 
-  function toggleDoctor(name: string) {
+  function toggleDoctor(id: string) {
     setForm((prev) => ({
       ...prev,
-      doctorNames: prev.doctorNames.includes(name) ? prev.doctorNames.filter((n) => n !== name) : [...prev.doctorNames, name],
+      doctorIds: prev.doctorIds.includes(id) ? prev.doctorIds.filter((d) => d !== id) : [...prev.doctorIds, id],
     }));
+  }
+
+  async function syncDoctorAssignments(serviceId: string, doctorIds: string[]) {
+    const supabase = createClient();
+    await supabase.from("doctor_services").delete().eq("service_id", serviceId);
+    if (doctorIds.length === 0) return;
+    await supabase.from("doctor_services").insert(
+      doctorIds.map((doctorId) => {
+        const doctor = doctors.find((d) => d.id === doctorId);
+        return {
+          service_id: serviceId,
+          doctor_id: doctorId,
+          duration_minutes: doctor?.slotDurationMinutes || 30,
+        };
+      }),
+    );
   }
 
   async function saveService() {
     if (!form.name.trim() || !form.price) return;
+    setSaving(true);
+    setSaveError("");
     const supabase = createClient();
+    const doctorNames = form.doctorIds
+      .map((id) => doctors.find((d) => d.id === id)?.name ?? "")
+      .filter(Boolean);
+
     if (editingId === "new") {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("services")
-        .insert({ name: form.name, category: form.category, description: form.description || null, price: Number(form.price) })
+        .insert({
+          name: form.name.trim(),
+          category: form.category,
+          description: form.description || null,
+          price: Number(form.price),
+        })
         .select("service_id")
         .single();
-      if (data) {
-        setServices((prev) => [
-          ...prev,
-          { id: data.service_id, name: form.name, category: form.category, description: form.description || undefined, price: Number(form.price), isActive: true, doctorNames: form.doctorNames },
-        ]);
+      if (error || !data) {
+        setSaving(false);
+        setSaveError("Could not create this service.");
+        return;
       }
+      await syncDoctorAssignments(data.service_id, form.doctorIds);
+      setAssignedDoctorIds((prev) => ({ ...prev, [data.service_id]: form.doctorIds }));
+      setServices((prev) => [
+        ...prev,
+        {
+          id: data.service_id,
+          name: form.name.trim(),
+          category: form.category,
+          description: form.description || undefined,
+          price: Number(form.price),
+          isActive: true,
+          doctorNames,
+        },
+      ]);
     } else if (editingId) {
-      await supabase
+      const { error } = await supabase
         .from("services")
-        .update({ name: form.name, category: form.category, description: form.description || null, price: Number(form.price) })
+        .update({
+          name: form.name.trim(),
+          category: form.category,
+          description: form.description || null,
+          price: Number(form.price),
+        })
         .eq("service_id", editingId);
+      if (error) {
+        setSaving(false);
+        setSaveError("Could not update this service.");
+        return;
+      }
+      await syncDoctorAssignments(editingId, form.doctorIds);
+      setAssignedDoctorIds((prev) => ({ ...prev, [editingId]: form.doctorIds }));
       setServices((prev) =>
         prev.map((s) =>
           s.id === editingId
-            ? { ...s, name: form.name, category: form.category, description: form.description || undefined, price: Number(form.price), doctorNames: form.doctorNames }
+            ? {
+                ...s,
+                name: form.name.trim(),
+                category: form.category,
+                description: form.description || undefined,
+                price: Number(form.price),
+                doctorNames,
+              }
             : s,
         ),
       );
     }
+    setSaving(false);
     setEditingId(null);
+  }
+
+  if (loading) {
+    return (
+      <AppShell role="admin">
+        <p className="text-body-md text-on-surface-variant">Loading services...</p>
+      </AppShell>
+    );
   }
 
   return (
@@ -163,6 +275,11 @@ export default function AdminServicesPage() {
                 const supabase = createClient();
                 await supabase.from("services").delete().eq("service_id", deletingId);
                 setServices((prev) => prev.filter((s) => s.id !== deletingId));
+                setAssignedDoctorIds((prev) => {
+                  const next = { ...prev };
+                  delete next[deletingId];
+                  return next;
+                });
                 setDeletingId(null);
               }}
             >
@@ -181,11 +298,14 @@ export default function AdminServicesPage() {
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditingId(null)}>Cancel</Button>
-            <Button onClick={saveService} disabled={!form.name.trim() || !form.price}>Save</Button>
+            <Button onClick={saveService} disabled={!form.name.trim() || !form.price || saving}>
+              {saving ? "Saving..." : "Save"}
+            </Button>
           </>
         }
       >
         <div className="space-y-md">
+          {saveError && <p className="rounded-lg bg-error-container px-md py-sm text-body-sm text-on-error-container">{saveError}</p>}
           <input
             value={form.name}
             onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
@@ -213,23 +333,24 @@ export default function AdminServicesPage() {
             className="w-full rounded-lg border border-outline-variant px-md py-sm"
           />
           <div>
-            <p className="text-label-md text-on-surface-variant">Assigned Doctors</p>
-            <p className="mb-sm text-label-sm text-on-surface-variant">
-              Not saved yet — real doctor assignment lands once doctors themselves are migrated (Phase 5).
-            </p>
-            <div className="space-y-xs">
-              {mockDoctors.map((d) => (
-                <label key={d.id} className="flex items-center gap-sm text-body-md text-on-surface">
-                  <input
-                    type="checkbox"
-                    checked={form.doctorNames.includes(d.name)}
-                    onChange={() => toggleDoctor(d.name)}
-                    className="h-5 w-5"
-                  />
-                  {d.name}
-                </label>
-              ))}
-            </div>
+            <p className="mb-sm text-label-md text-on-surface-variant">Assigned Doctors</p>
+            {doctors.length === 0 ? (
+              <p className="text-label-sm text-on-surface-variant">No active doctors found.</p>
+            ) : (
+              <div className="space-y-xs">
+                {doctors.map((d) => (
+                  <label key={d.id} className="flex items-center gap-sm text-body-md text-on-surface">
+                    <input
+                      type="checkbox"
+                      checked={form.doctorIds.includes(d.id)}
+                      onChange={() => toggleDoctor(d.id)}
+                      className="h-5 w-5"
+                    />
+                    {d.name}
+                  </label>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </Modal>

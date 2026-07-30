@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { cn } from "@/lib/cn";
 import { Icon } from "@/components/ui/Icon";
 
@@ -21,6 +22,8 @@ export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   rows: T[];
   rowKey: (row: T) => string | number;
+  /** Prefer this over onRowClick — prefetches the route on hover. */
+  rowHref?: (row: T) => string;
   onRowClick?: (row: T) => void;
   pagination?: DataTablePagination;
   emptyMessage?: string;
@@ -52,11 +55,27 @@ export function DataTable<T>({
   columns,
   rows,
   rowKey,
+  rowHref,
   onRowClick,
   pagination,
   emptyMessage = "No records found.",
   renderMobileCard,
 }: DataTableProps<T>) {
+  const router = useRouter();
+  const interactive = Boolean(rowHref || onRowClick);
+
+  function activateRow(row: T) {
+    if (rowHref) {
+      router.push(rowHref(row));
+      return;
+    }
+    onRowClick?.(row);
+  }
+
+  function prefetchRow(row: T) {
+    if (rowHref) router.prefetch(rowHref(row));
+  }
+
   return (
     <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest shadow-sm">
       {renderMobileCard && (
@@ -67,8 +86,10 @@ export function DataTable<T>({
             rows.map((row) => (
               <div
                 key={rowKey(row)}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={cn("p-lg", onRowClick && "cursor-pointer active:bg-surface-container-low")}
+                onClick={interactive ? () => activateRow(row) : undefined}
+                onMouseEnter={interactive ? () => prefetchRow(row) : undefined}
+                onFocus={interactive ? () => prefetchRow(row) : undefined}
+                className={cn("p-lg", interactive && "cursor-pointer active:bg-surface-container-low")}
               >
                 {renderMobileCard(row)}
               </div>
@@ -104,10 +125,12 @@ export function DataTable<T>({
               rows.map((row) => (
                 <tr
                   key={rowKey(row)}
-                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  onClick={interactive ? () => activateRow(row) : undefined}
+                  onMouseEnter={interactive ? () => prefetchRow(row) : undefined}
+                  onFocus={interactive ? () => prefetchRow(row) : undefined}
                   className={cn(
                     "transition-colors hover:bg-surface-container-lowest",
-                    onRowClick && "cursor-pointer",
+                    interactive && "cursor-pointer",
                   )}
                 >
                   {columns.map((column) => (
@@ -125,9 +148,9 @@ export function DataTable<T>({
         </table>
       </div>
       {pagination && (
-        <div className="flex items-center justify-between border-t border-outline-variant px-lg py-md">
+        <div className="flex flex-col gap-sm border-t border-outline-variant px-lg py-md sm:flex-row sm:items-center sm:justify-between">
           <p className="text-label-sm text-on-surface-variant">{pagination.totalLabel}</p>
-          <div className="flex gap-sm">
+          <div className="flex flex-wrap items-center justify-center gap-sm sm:justify-end">
             <button
               type="button"
               disabled={pagination.page <= 1}
@@ -136,21 +159,26 @@ export function DataTable<T>({
             >
               <Icon name="chevron_left" />
             </button>
-            {Array.from({ length: pagination.pageCount }, (_, i) => i + 1).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => pagination.onPageChange(p)}
-                className={cn(
-                  "flex h-8 w-8 items-center justify-center rounded-lg text-label-md transition-colors",
-                  p === pagination.page
-                    ? "bg-primary text-on-primary"
-                    : "hover:bg-surface-container",
-                )}
-              >
-                {p}
-              </button>
-            ))}
+            <span className="px-sm text-label-md text-on-surface-variant sm:hidden">
+              {pagination.page} / {pagination.pageCount}
+            </span>
+            <div className="hidden gap-sm sm:flex">
+              {Array.from({ length: pagination.pageCount }, (_, i) => i + 1).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => pagination.onPageChange(p)}
+                  className={cn(
+                    "flex h-8 w-8 items-center justify-center rounded-lg text-label-md transition-colors",
+                    p === pagination.page
+                      ? "bg-primary text-on-primary"
+                      : "hover:bg-surface-container",
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               disabled={pagination.page >= pagination.pageCount}

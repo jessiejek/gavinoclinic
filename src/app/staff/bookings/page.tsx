@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
@@ -22,6 +22,7 @@ interface BookingRow {
   queueNumber: string | null;
   status: string;
   paymentStatus: string;
+  isWalkIn: boolean;
 }
 
 interface DoctorOption {
@@ -32,7 +33,22 @@ interface DoctorOption {
 // Stitch bookings_list (staff). Retiring mockBookings per
 // Implementation-Phases/06-booking-flow.md.
 export default function StaffBookingsPage() {
-  const router = useRouter();
+  return (
+    <Suspense
+      fallback={
+        <AppShell role="staff">
+          <p className="text-body-md text-on-surface-variant">Loading bookings...</p>
+        </AppShell>
+      }
+    >
+      <StaffBookingsContent />
+    </Suspense>
+  );
+}
+
+function StaffBookingsContent() {
+  const searchParams = useSearchParams();
+  const walkInOnly = searchParams.get("filter") === "walkin";
   const [bookings, setBookings] = useState<BookingRow[]>([]);
   const [doctors, setDoctors] = useState<DoctorOption[]>([]);
   const [doctorFilter, setDoctorFilter] = useState("all");
@@ -74,6 +90,7 @@ export default function StaffBookingsPage() {
             queueNumber: b.queue_number,
             status: b.status,
             paymentStatus: paymentByBooking.get(b.booking_id) ?? "Unpaid",
+            isWalkIn: b.is_walk_in,
           };
         }),
       );
@@ -88,6 +105,7 @@ export default function StaffBookingsPage() {
   }, []);
 
   const rows = bookings.filter((b) => {
+    if (walkInOnly && !b.isWalkIn) return false;
     if (doctorFilter !== "all" && b.doctorId !== doctorFilter) return false;
     if (statusFilter !== "all" && b.status !== statusFilter) return false;
     if (dateFilter && b.appointmentDate !== dateFilter) return false;
@@ -98,11 +116,20 @@ export default function StaffBookingsPage() {
     <AppShell role="staff">
       <div className="space-y-lg">
         <div className="flex flex-wrap items-center justify-between gap-md">
-          <h2 className="text-headline-lg text-on-surface">Bookings Management</h2>
+          <h2 className="text-headline-lg text-on-surface">{walkInOnly ? "Walk-In Bookings" : "Bookings Management"}</h2>
           <Link href="/staff/walk-in">
             <Button>New Walk-In</Button>
           </Link>
         </div>
+
+        {walkInOnly && (
+          <p className="text-label-md text-on-surface-variant">
+            Showing walk-in bookings only.{" "}
+            <Link href="/staff/bookings" className="text-primary hover:underline">
+              Clear walk-in filter
+            </Link>
+          </p>
+        )}
 
         <Card>
           <div className="grid grid-cols-1 gap-md sm:grid-cols-3">
@@ -144,7 +171,7 @@ export default function StaffBookingsPage() {
           ]}
           rows={rows}
           rowKey={(r) => r.id}
-          onRowClick={(r) => router.push(`/staff/bookings/${r.id}`)}
+          rowHref={(r) => `/staff/bookings/${r.id}`}
           renderMobileCard={(r) => (
             <div className="space-y-xs">
               <div className="flex items-center justify-between">

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { cn } from "@/lib/cn";
 import { Icon } from "@/components/ui/Icon";
 
@@ -25,11 +26,13 @@ export interface ToastProps {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+  /** Prefer over onAction for in-app navigation — enables prefetch. */
+  actionHref?: string;
   dismissible?: boolean;
 }
 
 /** Dismissible alert banner (info/warning/success/error) — per Stitch-00 Sheet 2. */
-export function Toast({ variant, message, actionLabel, onAction, dismissible = true }: ToastProps) {
+export function Toast({ variant, message, actionLabel, onAction, actionHref, dismissible = true }: ToastProps) {
   const [dismissed, setDismissed] = useState(false);
   if (dismissed) return null;
 
@@ -44,7 +47,12 @@ export function Toast({ variant, message, actionLabel, onAction, dismissible = t
         <Icon name={VARIANT_ICON[variant]} />
         <p className="text-body-md">
           {message}
-          {actionLabel && (
+          {actionLabel && actionHref && (
+            <Link href={actionHref} className="ml-xs font-bold underline">
+              {actionLabel}
+            </Link>
+          )}
+          {actionLabel && !actionHref && (
             <button type="button" onClick={onAction} className="ml-xs font-bold underline">
               {actionLabel}
             </button>

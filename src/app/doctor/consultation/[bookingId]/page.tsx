@@ -1,7 +1,8 @@
 "use client";
 
 import { Suspense, use, useEffect, useState } from "react";
-import { useRouter, useSearchParams, notFound } from "next/navigation";
+import Link from "next/link";
+import { useSearchParams, notFound } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -16,8 +17,8 @@ import { SoapFieldToolbar } from "@/components/doctor/SoapFieldToolbar";
 import { cn } from "@/lib/cn";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
-import { mockVitalFieldTemplates } from "@/data/mock";
-import type { Consultation, Diagnosis, SoapTemplate, PrescriptionGroup } from "@/data/types";
+import { one, serviceNames } from "@/lib/one";
+import type { Consultation, Diagnosis, SoapTemplate, PrescriptionGroup, VitalFieldTemplate } from "@/data/types";
 import type { Database } from "@/data/supabase-types";
 
 type DbLineItem = Database["public"]["Tables"]["prescription_line_items"]["Row"];
@@ -111,7 +112,6 @@ function toVaxDraft(items: Consultation["vaccinationsAdministered"]): Vaccinatio
 }
 
 function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { session } = useSession();
   const initialMode = (searchParams.get("mode") as "complete" | "view" | "amend") ?? "complete";
@@ -125,7 +125,7 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   const [lastVisitSoap, setLastVisitSoap] = useState<Consultation | undefined>(undefined);
   const [lastVisitVitalReadings, setLastVisitVitalReadings] = useState<{ templateId: string; value: string }[]>([]);
   const [patientHistory, setPatientHistory] = useState<PatientHistoryEntry[]>([]);
-  const [vitalTemplates, setVitalTemplates] = useState(mockVitalFieldTemplates);
+  const [vitalTemplates, setVitalTemplates] = useState<VitalFieldTemplate[]>([]);
   const [vitalReadings, setVitalReadings] = useState<{ templateId: string; value: string }[]>([]);
 
   const [mode, setMode] = useState(initialMode);
@@ -332,19 +332,16 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
         setLoaded(true);
         return;
       }
-      const doctorRel = Array.isArray(bookingRow.doctors) ? bookingRow.doctors[0] : bookingRow.doctors;
-      const staffRel = doctorRel ? (Array.isArray(doctorRel.staff_accounts) ? doctorRel.staff_accounts[0] : doctorRel.staff_accounts) : undefined;
-      const serviceNames = (bookingRow.booking_services ?? []).map((bs) => {
-        const svc = Array.isArray(bs.services) ? bs.services[0] : bs.services;
-        return svc?.name ?? "";
-      });
+      const doctorRel = one(bookingRow.doctors);
+      const staffRel = one(doctorRel?.staff_accounts);
+      const bookingServiceNames = serviceNames(bookingRow.booking_services);
       const realBooking: ConsultationBooking = {
         id: bookingRow.booking_id,
         patientId: bookingRow.patient_id,
         doctorId: bookingRow.doctor_id,
         doctorName: staffRel?.full_name ?? "",
         appointmentDate: bookingRow.appointment_date,
-        serviceNames,
+        serviceNames: bookingServiceNames,
         totalFee: Number(bookingRow.total_fee),
       };
 
@@ -504,9 +501,19 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     };
   }, [bookingId]);
 
+  // Doctor.md requires BP + HR when those templates exist; never read hardcoded
+  // Record keys that may be missing before templates load (or if form_key differs).
+  const requiredVitalTemplates = defaultVitalTemplates.filter(
+    (t) => t.formKey === "blood_pressure" || t.formKey === "pulse_rate",
+  );
+  const vitalsSatisfied =
+    requiredVitalTemplates.length > 0
+      ? requiredVitalTemplates.every((t) => (filledVitals[t.formKey] ?? "").trim() !== "")
+      : defaultVitalTemplates.length > 0 &&
+        defaultVitalTemplates.every((t) => (filledVitals[t.formKey] ?? "").trim() !== "");
   const sectionSatisfied = [
     chiefComplaint.trim() !== "",
-    filledVitals.blood_pressure.trim() !== "" && filledVitals.pulse_rate.trim() !== "",
+    vitalsSatisfied,
     diagnoses.length > 0,
     (prescriptionGroup?.items.length ?? 0) > 0,
     labOrders.length > 0,
@@ -536,14 +543,14 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
   // keep the plain icon status since they don't have a fixed field count.
   const FRACTION_FIELDS: Partial<Record<number, string[]>> = {
     0: [chiefComplaint, subjective, objective, assessment, plan],
-    1: defaultVitalTemplates.map((t) => filledVitals[t.formKey]),
+    1: defaultVitalTemplates.map((t) => filledVitals[t.formKey] ?? ""),
     6: [followUpDate, followUpReason, followUpInstructions],
   };
 
   function renderSectionIndicator(i: number, className: string) {
     const fields = FRACTION_FIELDS[i];
     if (fields) {
-      const filled = fields.filter((f) => f.trim() !== "").length;
+      const filled = fields.filter((f) => (f ?? "").trim() !== "").length;
       if (filled === 0) {
         const required = REQUIRED_SECTIONS.includes(i);
         return <Icon name={required ? "warning" : "radio_button_unchecked"} className={cn(className, required ? "text-amber-500" : "text-on-surface-variant")} />;
@@ -569,7 +576,7 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     const fields = FRACTION_FIELDS[openSection];
     const name = SECTIONS[openSection];
     if (fields) {
-      const filled = fields.filter((f) => f.trim() !== "").length;
+      const filled = fields.filter((f) => (f ?? "").trim() !== "").length;
       return `${filled}/${fields.length} ${name}`;
     }
     return name;
@@ -783,16 +790,18 @@ function ConsultationWorkflow({ bookingId }: { bookingId: string }) {
     return (
       <AppShell role="doctor">
         <div className="mx-auto max-w-[40rem] space-y-lg">
-          <div className="flex items-center justify-between rounded-lg bg-green-50 px-md py-sm text-green-800">
+          <div className="flex flex-col gap-sm rounded-lg bg-green-50 px-md py-sm text-green-800 sm:flex-row sm:items-center sm:justify-between">
             <span className="flex items-center gap-sm text-label-md">
               <Icon name="check_circle" />
               Consultation saved
             </span>
-            <div className="flex gap-sm">
-              <Button variant="secondary" onClick={() => router.push("/doctor/dashboard")}>
-                Back to Queue
-              </Button>
-              <Button onClick={() => router.push("/doctor/dashboard")}>Next Patient →</Button>
+            <div className="flex flex-col gap-sm sm:flex-row">
+              <Link href="/doctor/dashboard">
+                <Button variant="secondary" className="w-full sm:w-auto">Back to Queue</Button>
+              </Link>
+              <Link href="/doctor/dashboard">
+                <Button className="w-full sm:w-auto">Next Patient →</Button>
+              </Link>
             </div>
           </div>
           <Card className="space-y-sm text-body-md text-on-surface-variant">

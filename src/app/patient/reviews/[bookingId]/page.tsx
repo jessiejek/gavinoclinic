@@ -39,6 +39,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
     // Wait for session so we can enforce that this booking belongs to the
     // signed-in patient before showing the form (truthDare Phase 1.2).
     if (!session?.patientId) return;
+    const patientId = session.patientId;
     async function load() {
       const supabase = createClient();
       const [bookingRes, reviewRes] = await Promise.all([
@@ -46,7 +47,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
           .from("bookings")
           .select("booking_id, doctor_id, patient_id, doctors(staff_accounts(full_name))")
           .eq("booking_id", bookingId)
-          .eq("patient_id", session!.patientId)
+          .eq("patient_id", patientId)
           .maybeSingle(),
         supabase.from("reviews").select("review_id").eq("booking_id", bookingId).maybeSingle(),
       ]);
@@ -74,6 +75,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
 
   async function handleSubmit() {
     if (!booking || !session?.patientId || rating === 0) return;
+    const patientId = session.patientId;
     setSubmitError("");
     setSubmitting(true);
     const supabase = createClient();
@@ -83,7 +85,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
       .from("bookings")
       .select("booking_id")
       .eq("booking_id", booking.id)
-      .eq("patient_id", session.patientId)
+      .eq("patient_id", patientId)
       .maybeSingle();
     if (!owned) {
       setSubmitting(false);
@@ -93,7 +95,7 @@ export default function LeaveReviewPage({ params }: { params: Promise<{ bookingI
     const { error } = await supabase.from("reviews").insert({
       booking_id: booking.id,
       doctor_id: booking.doctorId,
-      patient_id: session.patientId,
+      patient_id: patientId,
       rating,
       comment: comment || null,
     });

@@ -10,7 +10,6 @@ import { Toast, type ToastVariant } from "@/components/ui/Toast";
 import { Icon } from "@/components/ui/Icon";
 import { cn } from "@/lib/cn";
 import { createClient } from "@/lib/supabase/client";
-import { mockMedicines } from "@/data/mock";
 import type { PrescriptionLineItem, PrescriptionGroup, PrescriptionTemplate, Medicine } from "@/data/types";
 import type { Database } from "@/data/supabase-types";
 
@@ -263,7 +262,7 @@ interface TemplatesTabProps {
 
 function TemplatesTab({ templates, onAddAll, onAddNew, onEdit, onDelete }: TemplatesTabProps) {
   const [search, setSearch] = useState("");
-  const filtered = templates.filter((t) => t.title.toLowerCase().includes(search.toLowerCase()));
+  const filtered = templates.filter((t) => (t.title ?? "").toLowerCase().includes(search.toLowerCase()));
   return (
     <div className="space-y-sm">
       <Button onClick={onAddNew} className="w-full">
@@ -405,10 +404,8 @@ export function PrescriptionForm({ mode, patientId, doctorId, bookingId, group, 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<PrescriptionTemplate | null>(null);
   const [templateDeleteTarget, setTemplateDeleteTarget] = useState<PrescriptionTemplate | null>(null);
-  // Rarely changes — fetch once per mount (Implementation-Phases/03-reference-clinic-data.md
-  // §3d), seeded from mock so the search isn't empty for the one render
-  // before the real fetch resolves.
-  const [medicines, setMedicines] = useState<Medicine[]>(mockMedicines);
+  // Rarely changes — fetch once per mount (Implementation-Phases/03-reference-clinic-data.md §3d).
+  const [medicines, setMedicines] = useState<Medicine[]>([]);
 
   function toTemplate(t: { template_id: string; doctor_id: string; title: string; is_system_template: boolean; prescription_template_items: DbTemplateItem[] }): PrescriptionTemplate {
     return {

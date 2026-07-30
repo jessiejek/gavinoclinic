@@ -6,6 +6,7 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/server";
+import { one } from "@/lib/one";
 import { indexToDayName } from "@/lib/days";
 
 // Stitch screen_5_doctor_profile. Retiring mockDoctors per
@@ -15,16 +16,18 @@ export default async function DoctorProfilePage({ params }: { params: Promise<{ 
   const supabase = await createClient();
   const today = new Date().toISOString().slice(0, 10);
 
-  const [doctorRes, servicesRes, scheduleRes, ratingRes, dayStatusRes] = await Promise.all([
+  const [doctorRes, servicesRes, scheduleRes, ratingRes, dayStatusRes, reviewsRes] = await Promise.all([
     supabase.from("doctors").select("*, staff_accounts(full_name, status)").eq("doctor_id", id).single(),
     supabase.from("doctor_services").select("service_id, duration_minutes, services(name, category, price)").eq("doctor_id", id),
     supabase.from("doctor_schedules").select("*").eq("doctor_id", id).order("day_of_week"),
     supabase.from("v_doctor_ratings").select("*").eq("doctor_id", id).single(),
     supabase.from("doctor_day_statuses").select("status").eq("doctor_id", id).eq("status_date", today).maybeSingle(),
+    supabase.from("reviews").select("review_id, rating, comment, created_at").eq("doctor_id", id).order("created_at", { ascending: false }),
   ]);
-  if (!doctorRes.data || doctorRes.data.staff_accounts?.status === "Inactive") notFound();
+  const staff = one(doctorRes.data?.staff_accounts);
+  if (!doctorRes.data || staff?.status === "Inactive") notFound();
   const doctor = doctorRes.data;
-  const doctorName = doctor.staff_accounts?.full_name ?? "";
+  const doctorName = staff?.full_name ?? "";
   const dayStatus = dayStatusRes.data?.status ?? "Available";
 
   return (
@@ -109,7 +112,22 @@ export default async function DoctorProfilePage({ params }: { params: Promise<{ 
 
         <Card>
           <h2 className="mb-md text-headline-sm text-on-surface">Patient Reviews</h2>
-          <p className="text-body-md text-on-surface-variant">No reviews yet.</p>
+          {(reviewsRes.data ?? []).length === 0 ? (
+            <p className="text-body-md text-on-surface-variant">No reviews yet.</p>
+          ) : (
+            <div className="space-y-md">
+              {(reviewsRes.data ?? []).map((review) => (
+                <div key={review.review_id} className="rounded-lg border border-outline-variant p-md">
+                  <div className="mb-xs flex items-center gap-xs">
+                    <Icon name="star" className="text-sm text-tertiary" />
+                    <span className="text-label-md font-bold text-on-surface">{review.rating}/5</span>
+                    <span className="text-label-sm text-on-surface-variant">{review.created_at.slice(0, 10)}</span>
+                  </div>
+                  <p className="text-body-md text-on-surface-variant">{review.comment?.trim() || "No comment provided."}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
 
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-outline-variant bg-surface-container-lowest p-md md:left-sidebar">

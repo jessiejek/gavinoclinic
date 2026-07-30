@@ -8,7 +8,6 @@ import { Toast } from "@/components/ui/Toast";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
 import { createClient } from "@/lib/supabase/client";
-import { mockVitalFieldTemplates } from "@/data/mock";
 import type { VitalFieldTemplate } from "@/data/types";
 
 interface VitalInputCardProps {
@@ -39,7 +38,7 @@ function VitalInputCard({ template, value, onChange, onRemove }: VitalInputCardP
         <input
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={template.unit ? `Enter ${template.description.toLowerCase()}` : "Enter value"}
+          placeholder={template.unit ? `Enter ${(template.description ?? "").toLowerCase()}` : "Enter value"}
           className="w-full rounded-lg border border-outline-variant px-md py-sm"
         />
         {template.unit && <span className="shrink-0 text-label-sm text-on-surface-variant">{template.unit}</span>}
@@ -62,9 +61,8 @@ export interface VitalsEditorProps {
 export function VitalsEditor({ bookingId, patientId, onSaved }: VitalsEditorProps) {
   // vital_field_templates rarely changes — fetch once per mount rather than
   // re-querying on every keystroke (Implementation-Phases/03-reference-clinic-data.md
-  // §3d). Seeded from the mock catalog so the grid isn't empty for the one
-  // render before the real fetch resolves.
-  const [templates, setTemplates] = useState<VitalFieldTemplate[]>(mockVitalFieldTemplates);
+  // §3d).
+  const [templates, setTemplates] = useState<VitalFieldTemplate[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [visibleOtherIds, setVisibleOtherIds] = useState<string[]>([]);
   useEffect(() => {
@@ -74,10 +72,15 @@ export function VitalsEditor({ bookingId, patientId, onSaved }: VitalsEditorProp
         supabase.from("vital_field_templates").select("*").order("description"),
         supabase.from("patient_vital_readings").select("template_id, value").eq("booking_id", bookingId),
       ]);
-      const fetchedTemplates = templatesRes.data
-        ? templatesRes.data.map((t) => ({ id: t.template_id, description: t.description, formKey: t.form_key, unit: t.unit, icon: t.icon, isDefault: t.is_default }))
-        : mockVitalFieldTemplates;
-      if (templatesRes.data) setTemplates(fetchedTemplates);
+      const fetchedTemplates = (templatesRes.data ?? []).map((t) => ({
+        id: t.template_id,
+        description: t.description,
+        formKey: t.form_key,
+        unit: t.unit,
+        icon: t.icon,
+        isDefault: t.is_default,
+      }));
+      setTemplates(fetchedTemplates);
       const existingReadings = (readingsRes.data ?? []).map((r) => ({ templateId: r.template_id, value: r.value }));
       const otherTemplateIds = new Set(fetchedTemplates.filter((t) => !t.isDefault).map((t) => t.id));
       setValues(Object.fromEntries(existingReadings.map((r) => [r.templateId, r.value])));

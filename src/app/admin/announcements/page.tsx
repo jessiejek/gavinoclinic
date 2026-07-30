@@ -1,19 +1,26 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { mockAnnouncements } from "@/data/mock";
-import type { Announcement } from "@/data/types";
+import { createClient } from "@/lib/supabase/client";
 
 const BLANK_FORM = { title: "", body: "", isActive: true };
+interface AnnouncementRow {
+  id: string;
+  title: string;
+  body: string;
+  postedDate: string;
+  isActive: boolean;
+}
 
 // Stitch announcements_management_admin — full CRUD, confirmed Admin-only
 // writes per admin.md's resolved open question #3.
 export default function AdminAnnouncementsPage() {
-  const [announcements, setAnnouncements] = useState(mockAnnouncements);
+  const [loading, setLoading] = useState(true);
+  const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   // admin.md §10: Create/Edit modal was fully decorative — inputs had no
@@ -21,8 +28,32 @@ export default function AdminAnnouncementsPage() {
   // audit of the last 6 Admin screens.
   const [form, setForm] = useState(BLANK_FORM);
 
-  function toggleActive(id: string) {
-    setAnnouncements((prev) => prev.map((a) => (a.id === id ? { ...a, isActive: !a.isActive } : a)));
+  useEffect(() => {
+    async function load() {
+      const supabase = createClient();
+      const { data } = await supabase.from("announcements").select("id, title, body, is_active, created_at").order("created_at", { ascending: false });
+      setAnnouncements(
+        (data ?? []).map((a) => ({
+          id: a.id,
+          title: a.title ?? "",
+          body: a.body ?? "",
+          postedDate: (a.created_at ?? "").slice(0, 10),
+          isActive: a.is_active,
+        })),
+      );
+      setLoading(false);
+    }
+
+    load();
+  }, []);
+
+  async function toggleActive(id: string) {
+    const target = announcements.find((a) => a.id === id);
+    if (!target) return;
+    const nextState = !target.isActive;
+    const supabase = createClient();
+    await supabase.from("announcements").update({ is_active: nextState }).eq("id", id);
+    setAnnouncements((prev) => prev.map((a) => (a.id === id ? { ...a, isActive: nextState } : a)));
   }
 
   function openNew() {
@@ -30,24 +61,54 @@ export default function AdminAnnouncementsPage() {
     setEditingId("new");
   }
 
-  function openEdit(a: Announcement) {
-    setForm({ title: a.title, body: a.body, isActive: a.isActive });
+  function openEdit(a: AnnouncementRow) {
+    setForm({ title: a.title ?? "", body: a.body ?? "", isActive: a.isActive });
     setEditingId(a.id);
   }
 
-  function saveAnnouncement() {
+  async function saveAnnouncement() {
     if (!form.title.trim() || !form.body.trim()) return;
+    const supabase = createClient();
     if (editingId === "new") {
-      setAnnouncements((prev) => [
-        { id: `a${Date.now()}`, title: form.title, body: form.body, postedDate: "2026-07-06", postedBy: "Admin", isActive: form.isActive },
-        ...prev,
-      ]);
+      const { data } = await supabase
+        .from("announcements")
+        .insert({ title: form.title.trim(), body: form.body.trim(), is_active: form.isActive })
+        .select("id, title, body, is_active, created_at")
+        .single();
+      if (data) {
+        setAnnouncements((prev) => [
+          {
+            id: data.id,
+            title: data.title,
+            body: data.body,
+            postedDate: data.created_at.slice(0, 10),
+            isActive: data.is_active,
+          },
+          ...prev,
+        ]);
+      }
     } else if (editingId) {
+      await supabase
+        .from("announcements")
+        .update({
+          title: form.title.trim(),
+          body: form.body.trim(),
+          is_active: form.isActive,
+        })
+        .eq("id", editingId);
       setAnnouncements((prev) =>
         prev.map((a) => (a.id === editingId ? { ...a, title: form.title, body: form.body, isActive: form.isActive } : a)),
       );
     }
     setEditingId(null);
+  }
+
+  if (loading) {
+    return (
+      <AppShell role="admin">
+        <p className="text-body-md text-on-surface-variant">Loading announcements...</p>
+      </AppShell>
+    );
   }
 
   return (
@@ -63,7 +124,7 @@ export default function AdminAnnouncementsPage() {
             <Card key={a.id} className="flex items-start justify-between gap-md">
               <div>
                 <h3 className="text-headline-sm text-on-surface">{a.title}</h3>
-                <p className="text-body-md text-on-surface-variant">{a.body.slice(0, 100)}...</p>
+                <p className="text-body-md text-on-surface-variant">{(a.body ?? "").slice(0, 100)}...</p>
                 <p className="mt-xs text-label-sm text-on-surface-variant">{a.postedDate}</p>
               </div>
               <div className="flex items-center gap-sm">
@@ -128,7 +189,10 @@ export default function AdminAnnouncementsPage() {
             <Button variant="secondary" onClick={() => setDeletingId(null)}>Cancel</Button>
             <Button
               variant="danger"
-              onClick={() => {
+              onClick={async () => {
+                if (!deletingId) return;
+                const supabase = createClient();
+                await supabase.from("announcements").delete().eq("id", deletingId);
                 setAnnouncements((prev) => prev.filter((a) => a.id !== deletingId));
                 setDeletingId(null);
               }}

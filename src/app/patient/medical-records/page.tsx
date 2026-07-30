@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
 import { useSession } from "@/components/providers/SessionProvider";
 import { createClient } from "@/lib/supabase/client";
+import { printHtml, escapeHtml } from "@/lib/print";
 
 interface MedicalRecordEntry {
   id: string;
@@ -35,12 +36,13 @@ export default function MedicalRecordsPage() {
 
   useEffect(() => {
     if (!session?.patientId) return;
+    const patientId = session.patientId;
     async function load() {
       const supabase = createClient();
       const { data } = await supabase
         .from("consultations")
         .select("*, bookings(appointment_date), doctors(staff_accounts(full_name)), consultation_diagnoses(custom_description, type), follow_ups(follow_up_date, instructions)")
-        .eq("patient_id", session!.patientId);
+        .eq("patient_id", patientId);
       const mapped: MedicalRecordEntry[] = (data ?? []).map((c) => {
         const b = Array.isArray(c.bookings) ? c.bookings[0] : c.bookings;
         const doctor = Array.isArray(c.doctors) ? c.doctors[0] : c.doctors;
@@ -73,12 +75,42 @@ export default function MedicalRecordsPage() {
     `${c.doctorName} ${c.chiefComplaint} ${c.assessment}`.toLowerCase().includes(search.toLowerCase()),
   );
 
+  function printAll() {
+    if (filtered.length === 0) return;
+    const sections = filtered
+      .map(
+        (c) => `<div class="card">
+          <h2>${escapeHtml(c.appointmentDate)} — ${escapeHtml(c.doctorName || "—")}</h2>
+          <p><strong>Primary diagnosis:</strong> ${escapeHtml(c.primaryDiagnosis || "—")}</p>
+          <p><strong>Chief complaint:</strong> ${escapeHtml(c.chiefComplaint || "—")}</p>
+          <p><strong>Subjective:</strong> ${escapeHtml(c.subjective || "—")}</p>
+          <p><strong>Objective:</strong> ${escapeHtml(c.objective || "—")}</p>
+          <p><strong>Assessment:</strong> ${escapeHtml(c.assessment || "—")}</p>
+          <p><strong>Plan:</strong> ${escapeHtml(c.plan || "—")}</p>
+          ${
+            c.followUpDate
+              ? `<p><strong>Follow-up:</strong> ${escapeHtml(c.followUpDate)} — ${escapeHtml(c.followUpInstructions ?? "")}</p>`
+              : ""
+          }
+        </div>`,
+      )
+      .join("");
+    printHtml(
+      "Medical Records",
+      `<h1>Medical Records</h1>
+       <p class="meta">${filtered.length} record${filtered.length === 1 ? "" : "s"} · Printed ${new Date().toLocaleString()}</p>
+       ${sections}`,
+    );
+  }
+
   return (
     <AppShell role="patient">
       <div className="space-y-lg">
         <div className="flex flex-wrap items-center justify-between gap-md">
           <h2 className="text-headline-lg text-on-surface">Medical Records</h2>
-          <Button variant="secondary">Download All as PDF</Button>
+          <Button variant="secondary" onClick={printAll} disabled={filtered.length === 0}>
+            Print / Save as PDF
+          </Button>
         </div>
         <input
           value={search}

@@ -1,6 +1,7 @@
 "use client";
 
 import { type HTMLAttributes } from "react";
+import Link from "next/link";
 import { cn } from "@/lib/cn";
 import { Icon } from "@/components/ui/Icon";
 
@@ -52,9 +53,9 @@ export function StatCard({ icon, label, value, eyebrow, onClick, href }: StatCar
 
   if (href) {
     return (
-      <a href={href} className="block">
+      <Link href={href} className="block">
         <Card hoverable>{content}</Card>
-      </a>
+      </Link>
     );
   }
 

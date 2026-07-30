@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/AppShell";
 import { Tabs } from "@/components/ui/Tabs";
 import { DataTable } from "@/components/ui/DataTable";
 import { StatusPill } from "@/components/ui/StatusPill";
-import { mockBookings } from "@/data/mock";
-import type { Booking } from "@/data/types";
+import { useSession } from "@/components/providers/SessionProvider";
+import { createClient } from "@/lib/supabase/client";
+import { one, serviceNames } from "@/lib/one";
 
 const TABS = [
   { id: "all", label: "All" },
@@ -17,16 +17,27 @@ const TABS = [
   { id: "cancelled", label: "Cancelled" },
 ];
 
-function matchesTab(booking: Booking, tab: string) {
+interface BookingRow {
+  id: string;
+  doctorName: string;
+  serviceNames: string[];
+  appointmentDate: string;
+  slotStartTime: string;
+  status: string;
+  queueNumber: string | null;
+  paymentStatus: string;
+}
+
+function matchesTab(booking: BookingRow, tab: string) {
   switch (tab) {
     case "upcoming":
       return ["Confirmed", "CheckedIn"].includes(booking.status);
     case "forPayment":
       return booking.status === "Completed" && booking.paymentStatus === "Unpaid";
     case "completed":
-      return booking.status === "Completed" && booking.paymentStatus === "Paid";
+      return booking.status === "Completed" && ["Paid", "Waived"].includes(booking.paymentStatus);
     case "cancelled":
-      return ["Cancelled", "NoShow"].includes(booking.status);
+      return ["Cancelled", "NoShow", "Expired"].includes(booking.status);
     default:
       return true;
   }
@@ -34,9 +45,54 @@ function matchesTab(booking: Booking, tab: string) {
 
 // Stitch screen_13_my_bookings.
 export default function MyBookingsPage() {
-  const router = useRouter();
+  const { session, loading } = useSession();
   const [tab, setTab] = useState("all");
-  const rows = mockBookings.filter((b) => matchesTab(b, tab));
+  const [bookings, setBookings] = useState<BookingRow[]>([]);
+
+  useEffect(() => {
+    if (!session?.patientId) return;
+    const patientId = session.patientId;
+
+    async function loadBookings() {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("bookings")
+        .select("booking_id, appointment_date, slot_start_time, status, queue_number, doctors(staff_accounts(full_name)), booking_services(services(name)), payments(status)")
+        .eq("patient_id", patientId)
+        .order("appointment_date", { ascending: false })
+        .order("slot_start_time", { ascending: false });
+
+      const mapped: BookingRow[] = (data ?? []).map((b) => {
+        const doctor = one(b.doctors);
+        const staff = one(doctor?.staff_accounts);
+        const payment = one(b.payments);
+        return {
+          id: b.booking_id,
+          doctorName: staff?.full_name ?? "",
+          serviceNames: serviceNames(b.booking_services),
+          appointmentDate: b.appointment_date,
+          slotStartTime: b.slot_start_time.slice(0, 5),
+          status: b.status,
+          queueNumber: b.queue_number,
+          paymentStatus: payment?.status ?? "Unpaid",
+        };
+      });
+
+      setBookings(mapped);
+    }
+
+    loadBookings();
+  }, [session?.patientId]);
+
+  if (loading || !session?.patientId) {
+    return (
+      <AppShell role="patient">
+        <p className="text-body-md text-on-surface-variant">Loading your bookings...</p>
+      </AppShell>
+    );
+  }
+
+  const rows = bookings.filter((b) => matchesTab(b, tab));
 
   return (
     <AppShell role="patient">
@@ -54,7 +110,7 @@ export default function MyBookingsPage() {
           ]}
           rows={rows}
           rowKey={(r) => r.id}
-          onRowClick={(r) => router.push(`/patient/bookings/${r.id}`)}
+          rowHref={(r) => `/patient/bookings/${r.id}`}
           emptyMessage="No bookings in this category."
           renderMobileCard={(r) => (
             <div className="space-y-xs">
